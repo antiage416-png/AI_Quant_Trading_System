@@ -34,6 +34,7 @@ class RiskLimits:
     max_orders_per_day: int = 20
     cooldown_min: int = 30
     kill_switch: bool = False
+    sector_cap_pct: float = 50.0  # PRD F-R2 섹터 비중 상한(0 = 끔)
 
     @classmethod
     def from_settings(cls, settings: Settings, store: Store) -> RiskLimits:
@@ -43,6 +44,7 @@ class RiskLimits:
             max_orders_per_day=int(settings.risk_max_orders_per_day or 0),
             cooldown_min=int(settings.risk_cooldown_min or 0),
             kill_switch=bool(store.risk.get("kill_switch")),
+            sector_cap_pct=float(getattr(settings, "risk_sector_cap_pct", 50.0) or 0),
         )
 
     def with_aggressive(self, settings: Settings) -> RiskLimits:
@@ -145,6 +147,25 @@ def cap_buy_quantity(
     if allowed <= 0:
         return 0, f"종목 비중 한도 {max_position_pct:.0f}%로 1주도 추가 매수 불가"
     return allowed, f"종목 비중 한도 {max_position_pct:.0f}%로 수량 {qty}→{allowed}주 축소"
+
+
+def cap_sector_quantity(
+    qty: int, price: float, sector_value: float, total_equity: float, sector_cap_pct: float
+) -> tuple[int, str | None]:
+    """매수 후 섹터 평가액(미체결 매수 포함)이 total_equity × sector_cap_pct 를 넘지 않도록 수량을 줄인다(F-R2)."""
+    if sector_cap_pct <= 0 or total_equity <= 0 or price <= 0:
+        return qty, None
+    cap_value = total_equity * sector_cap_pct / 100
+    room = cap_value - sector_value
+    pct_now = sector_value / total_equity * 100
+    if room <= 0:
+        return 0, f"섹터 비중 한도 {sector_cap_pct:.0f}% 도달 (현재 {pct_now:.1f}%)"
+    allowed = int(room // price)
+    if allowed >= qty:
+        return qty, None
+    if allowed <= 0:
+        return 0, f"섹터 비중 {pct_now:.1f}% — 한도 {sector_cap_pct:.0f}%로 1주도 추가 매수 불가"
+    return allowed, f"섹터 비중 한도 {sector_cap_pct:.0f}%로 수량 {qty}→{allowed}주 축소"
 
 
 # ── 비상 정지 ───────────────────────────────────────────────────────────

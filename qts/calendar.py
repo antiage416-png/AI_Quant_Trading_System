@@ -15,12 +15,16 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Iterable
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
 from .config import CONFIG_DIR
 
 logger = logging.getLogger(__name__)
+
+KST = timezone(timedelta(hours=9))
+REGULAR_OPEN = time(9, 0)
+REGULAR_CLOSE = time(15, 30)
 
 
 def to_date(value) -> date:
@@ -33,8 +37,15 @@ def to_date(value) -> date:
 
 
 class KrxCalendar:
-    def __init__(self, holidays: dict[date, str], years: Iterable[int], unverified_years: Iterable[int] = ()):
+    def __init__(
+        self,
+        holidays: dict[date, str],
+        years: Iterable[int],
+        unverified_years: Iterable[int] = (),
+        sessions: dict[date, tuple[time, time, str]] | None = None,
+    ):
         self.holidays = dict(holidays)
+        self.sessions = dict(sessions or {})
         self.years = frozenset(int(y) for y in years)
         self.unverified_years = frozenset(int(y) for y in unverified_years)
         if not self.years:
@@ -86,6 +97,19 @@ class KrxCalendar:
             nxt += timedelta(days=1)
         return None
 
+    def previous_trading_day(self, value) -> date | None:
+        """value 이전(value 제외)의 마지막 거래일. 등록 연도 밖으로 나가면 None."""
+        d = to_date(value) - timedelta(days=1)
+        while d.year in self.years:
+            if self.is_trading_day(d):
+                return d
+            d -= timedelta(days=1)
+        return None
+
+    def session_hours(self, value) -> tuple[time, time, str]:
+        """그날 정규장 (개장, 마감, 사유). 평소 09:00~15:30, sessions 에 적힌 날은 그 시간."""
+        return self.sessions.get(to_date(value), (REGULAR_OPEN, REGULAR_CLOSE, ""))
+
     def require_complete_dates(self, observed: Iterable, start=None, end=None) -> None:
         """관측 날짜가 [start, end] 구간 거래일과 정확히 같은지 검사. 누락을 거래정지로 단정하거나 채우지 않는다.
 
@@ -110,6 +134,7 @@ def load_calendar(path: Path | None = None) -> KrxCalendar:
     path = Path(path) if path else CONFIG_DIR / "krx_holidays.json"
     raw = json.loads(path.read_text(encoding="utf-8"))
     holidays: dict[date, str] = {}
+    sessions: dict[date, tuple[time, time, str]] = {}
     years, unverified = [], []
     for key, entry in raw.items():
         if key.startswith("_"):
@@ -123,4 +148,35 @@ def load_calendar(path: Path | None = None) -> KrxCalendar:
             if d in holidays:
                 raise ValueError(f"휴장일 중복: {d}")
             holidays[d] = str(reason)
-    return KrxCalendar(holidays, years, unverified)
+        for day, info in (entry.get("sessions") or {}).items():
+            if day.startswith("_"):
+                continue
+            o, c = (time.fromisoformat(info[k]) for k in ("open", "close"))
+            sessions[date.fromisoformat(day)] = (o, c, str(info.get("reason") or ""))
+    return KrxCalendar(holidays, years, unverified, sessions)
+
+
+def market_state(now: datetime, cal: KrxCalendar) -> tuple[str, str]:
+    """(상태, 사유). 상태: open / pre_open / after_close / closed_day / unknown_calendar.
+
+    휴장일이 등록되지 않은 연도는 추정하지 않고 unknown_calendar(주문 금지). 미확인(verified=false) 연도는 열려 있되 경고.
+    """
+    n = now.astimezone(KST)
+    d = n.date()
+    try:
+        trading = cal.is_trading_day(d)
+    except ValueError as exc:
+        return "unknown_calendar", str(exc)
+    if not trading:
+        reason = cal.holidays.get(d) or ("주말" if d.weekday() >= 5 else "휴장")
+        return "closed_day", f"{d} 휴장({reason})"
+    o, c, why = cal.session_hours(d)
+    note = f" — {why}" if why else ""
+    if d.year in cal.unverified_years:
+        note += f" — {d.year}년 휴장일 미확인 초안"
+    t = n.time()
+    if t < o:
+        return "pre_open", f"장 시작 전({o:%H:%M}){note}"
+    if t >= c:
+        return "after_close", f"장 마감 후({c:%H:%M}){note}"
+    return "open", f"정규장({o:%H:%M}~{c:%H:%M}){note}"

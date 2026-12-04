@@ -385,8 +385,10 @@ class Store:
         return rows[-1] if rows else None
 
     # ── 스냅샷·감사 로그 ───────────────────────────────────────────────
-    def record_snapshot(self, date: str, summary: dict, risk: dict | None = None) -> None:
-        """일별 현금·보유·평가액(같은 날은 마지막 값으로 덮어쓴다)."""
+    def record_snapshot(
+        self, date: str, summary: dict, risk: dict | None = None, positions: dict | None = None
+    ) -> None:
+        """일별 현금·보유·평가액(같은 날은 마지막 값으로 덮어쓴다). positions 를 주면(live: 브로커 잔고) 그것을 쓴다."""
         with self.conn:
             self.conn.execute(
                 "INSERT INTO snapshots (user_id, date, cash, holdings_value, total_equity, positions, risk, created_at)"
@@ -400,7 +402,7 @@ class Store:
                     float(summary["cash_balance"]),
                     float(summary["holdings_value"]),
                     float(summary["total_equity"]),
-                    _dumps(self.positions()),
+                    _dumps(self.positions() if positions is None else positions),
                     _dumps(risk or {}),
                     now_iso(),
                 ),

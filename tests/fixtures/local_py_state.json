@@ -1,0 +1,392 @@
+{
+  "version": 1,
+  "accounts": {
+    "local": {
+      "initial_capital": 10000000.0,
+      "cash_balance": 4596270.0,
+      "positions": {
+        "161890.KS": {
+          "name": "한국콜마",
+          "quantity": 10,
+          "avg_price": 170871.0
+        },
+        "000660.KS": {
+          "name": "SK하이닉스",
+          "quantity": 16,
+          "avg_price": 116107.0
+        },
+        "042700.KS": {
+          "name": "한미반도체",
+          "quantity": 12,
+          "avg_price": 153109.0
+        }
+      },
+      "orders": [
+        {
+          "time": "2026-12-04T02:41:29.380529+00:00",
+          "symbol": "161890.KS",
+          "name": "한국콜마",
+          "action": "buy",
+          "quantity": 5,
+          "price": 170871.0,
+          "reason": "[paper] RSI 과매도 (매수 신호) | 단기 이평 < 중기 이평 (매도 우위) | 볼린저 하단 이탈 (반등 가능)",
+          "status": "filled",
+          "cash_balance": 9145645.0
+        },
+        {
+          "time": "2026-12-04T02:41:29.383206+00:00",
+          "symbol": "000660.KS",
+          "name": "SK하이닉스",
+          "action": "buy",
+          "quantity": 8,
+          "price": 116107.0,
+          "reason": "[paper] RSI 중립 (53.0) | 단기 이평 > 중기 이평 (매수 우위)",
+          "status": "filled",
+          "cash_balance": 8216789.0
+        },
+        {
+          "time": "2026-12-04T02:41:29.384108+00:00",
+          "symbol": "042700.KS",
+          "name": "한미반도체",
+          "action": "buy",
+          "quantity": 6,
+          "price": 153109.0,
+          "reason": "[paper] RSI 중립 (54.2) | 단기 이평 > 중기 이평 (매수 우위)",
+          "status": "filled",
+          "cash_balance": 7298135.0
+        },
+        {
+          "time": "2026-12-04T02:41:29.770215+00:00",
+          "symbol": "161890.KS",
+          "name": "한국콜마",
+          "action": "buy",
+          "quantity": 5,
+          "price": 170871.0,
+          "reason": "[paper] RSI 과매도 (매수 신호) | 단기 이평 < 중기 이평 (매도 우위) | 볼린저 하단 이탈 (반등 가능)",
+          "status": "filled",
+          "cash_balance": 6443780.0
+        },
+        {
+          "time": "2026-12-04T02:41:29.774167+00:00",
+          "symbol": "000660.KS",
+          "name": "SK하이닉스",
+          "action": "buy",
+          "quantity": 8,
+          "price": 116107.0,
+          "reason": "[paper] RSI 중립 (53.0) | 단기 이평 > 중기 이평 (매수 우위)",
+          "status": "filled",
+          "cash_balance": 5514924.0
+        },
+        {
+          "time": "2026-12-04T02:41:29.775335+00:00",
+          "symbol": "042700.KS",
+          "name": "한미반도체",
+          "action": "buy",
+          "quantity": 6,
+          "price": 153109.0,
+          "reason": "[paper] RSI 중립 (54.2) | 단기 이평 > 중기 이평 (매수 우위)",
+          "status": "filled",
+          "cash_balance": 4596270.0
+        }
+      ],
+      "cycles": [
+        {
+          "time": "2026-12-04 02:41:29",
+          "trades": [
+            {
+              "time": "2026-12-04T02:41:29.380529+00:00",
+              "symbol": "161890.KS",
+              "name": "한국콜마",
+              "action": "buy",
+              "quantity": 5,
+              "price": 170871.0,
+              "reason": "[paper] RSI 과매도 (매수 신호) | 단기 이평 < 중기 이평 (매도 우위) | 볼린저 하단 이탈 (반등 가능)",
+              "status": "filled",
+              "cash_balance": 9145645.0,
+              "type": "auto"
+            },
+            {
+              "time": "2026-12-04T02:41:29.383206+00:00",
+              "symbol": "000660.KS",
+              "name": "SK하이닉스",
+              "action": "buy",
+              "quantity": 8,
+              "price": 116107.0,
+              "reason": "[paper] RSI 중립 (53.0) | 단기 이평 > 중기 이평 (매수 우위)",
+              "status": "filled",
+              "cash_balance": 8216789.0,
+              "type": "auto"
+            },
+            {
+              "time": "2026-12-04T02:41:29.384108+00:00",
+              "symbol": "042700.KS",
+              "name": "한미반도체",
+              "action": "buy",
+              "quantity": 6,
+              "price": 153109.0,
+              "reason": "[paper] RSI 중립 (54.2) | 단기 이평 > 중기 이평 (매수 우위)",
+              "status": "filled",
+              "cash_balance": 7298135.0,
+              "type": "auto"
+            }
+          ],
+          "signals": [
+            {
+              "symbol": "161890.KS",
+              "name": "한국콜마",
+              "price": 170871.0,
+              "action": "매수",
+              "score": 2,
+              "reasons": [
+                "RSI 과매도 (매수 신호)",
+                "단기 이평 < 중기 이평 (매도 우위)",
+                "볼린저 하단 이탈 (반등 가능)"
+              ],
+              "error": null,
+              "basis": {
+                "source": "mock",
+                "interval": "1d",
+                "bars": 730,
+                "as_of": 1796265689,
+                "price_source": null
+              }
+            },
+            {
+              "symbol": "000660.KS",
+              "name": "SK하이닉스",
+              "price": 116107.0,
+              "action": "매수",
+              "score": 1,
+              "reasons": [
+                "RSI 중립 (53.0)",
+                "단기 이평 > 중기 이평 (매수 우위)"
+              ],
+              "error": null,
+              "basis": {
+                "source": "mock",
+                "interval": "1d",
+                "bars": 730,
+                "as_of": 1796265689,
+                "price_source": null
+              }
+            },
+            {
+              "symbol": "042700.KS",
+              "name": "한미반도체",
+              "price": 153109.0,
+              "action": "매수",
+              "score": 1,
+              "reasons": [
+                "RSI 중립 (54.2)",
+                "단기 이평 > 중기 이평 (매수 우위)"
+              ],
+              "error": null,
+              "basis": {
+                "source": "mock",
+                "interval": "1d",
+                "bars": 730,
+                "as_of": 1796265689,
+                "price_source": null
+              }
+            }
+          ],
+          "dry_run": false,
+          "settings": {
+            "mode": "paper",
+            "aggressive": false,
+            "symbol_source": "ai",
+            "market_data_source": "mock",
+            "strategy": {
+              "id": "",
+              "version": 0,
+              "applied": false
+            },
+            "symbols": [
+              "161890.KS",
+              "000660.KS",
+              "042700.KS"
+            ],
+            "per_trade_budget": 1000000.0,
+            "buy_ratio": 1.0,
+            "sell_ratio": 0.5
+          },
+          "risk": {
+            "day_start_equity": 10000000.0,
+            "equity": 10000000.0,
+            "day_pnl_pct": 0.0,
+            "orders_today": 3,
+            "limits": {
+              "daily_loss_limit_pct": 3.0,
+              "max_position_pct": 30.0,
+              "max_orders_per_day": 20,
+              "cooldown_min": 0,
+              "kill_switch": false
+            },
+            "skipped": []
+          },
+          "account": {
+            "initial_capital": 10000000.0,
+            "cash_balance": 7298135.0,
+            "holdings_value": 2701865.0,
+            "total_equity": 10000000.0,
+            "pnl_pct": 0.0
+          }
+        },
+        {
+          "time": "2026-12-04 02:41:29",
+          "trades": [
+            {
+              "time": "2026-12-04T02:41:29.770215+00:00",
+              "symbol": "161890.KS",
+              "name": "한국콜마",
+              "action": "buy",
+              "quantity": 5,
+              "price": 170871.0,
+              "reason": "[paper] RSI 과매도 (매수 신호) | 단기 이평 < 중기 이평 (매도 우위) | 볼린저 하단 이탈 (반등 가능)",
+              "status": "filled",
+              "cash_balance": 6443780.0,
+              "type": "auto"
+            },
+            {
+              "time": "2026-12-04T02:41:29.774167+00:00",
+              "symbol": "000660.KS",
+              "name": "SK하이닉스",
+              "action": "buy",
+              "quantity": 8,
+              "price": 116107.0,
+              "reason": "[paper] RSI 중립 (53.0) | 단기 이평 > 중기 이평 (매수 우위)",
+              "status": "filled",
+              "cash_balance": 5514924.0,
+              "type": "auto"
+            },
+            {
+              "time": "2026-12-04T02:41:29.775335+00:00",
+              "symbol": "042700.KS",
+              "name": "한미반도체",
+              "action": "buy",
+              "quantity": 6,
+              "price": 153109.0,
+              "reason": "[paper] RSI 중립 (54.2) | 단기 이평 > 중기 이평 (매수 우위)",
+              "status": "filled",
+              "cash_balance": 4596270.0,
+              "type": "auto"
+            }
+          ],
+          "signals": [
+            {
+              "symbol": "161890.KS",
+              "name": "한국콜마",
+              "price": 170871.0,
+              "action": "매수",
+              "score": 2,
+              "reasons": [
+                "RSI 과매도 (매수 신호)",
+                "단기 이평 < 중기 이평 (매도 우위)",
+                "볼린저 하단 이탈 (반등 가능)"
+              ],
+              "error": null,
+              "basis": {
+                "source": "mock",
+                "interval": "1d",
+                "bars": 730,
+                "as_of": 1796265689,
+                "price_source": null
+              }
+            },
+            {
+              "symbol": "000660.KS",
+              "name": "SK하이닉스",
+              "price": 116107.0,
+              "action": "매수",
+              "score": 1,
+              "reasons": [
+                "RSI 중립 (53.0)",
+                "단기 이평 > 중기 이평 (매수 우위)"
+              ],
+              "error": null,
+              "basis": {
+                "source": "mock",
+                "interval": "1d",
+                "bars": 730,
+                "as_of": 1796265689,
+                "price_source": null
+              }
+            },
+            {
+              "symbol": "042700.KS",
+              "name": "한미반도체",
+              "price": 153109.0,
+              "action": "매수",
+              "score": 1,
+              "reasons": [
+                "RSI 중립 (54.2)",
+                "단기 이평 > 중기 이평 (매수 우위)"
+              ],
+              "error": null,
+              "basis": {
+                "source": "mock",
+                "interval": "1d",
+                "bars": 730,
+                "as_of": 1796265689,
+                "price_source": null
+              }
+            }
+          ],
+          "dry_run": false,
+          "settings": {
+            "mode": "paper",
+            "aggressive": false,
+            "symbol_source": "ai",
+            "market_data_source": "mock",
+            "strategy": {
+              "id": "",
+              "version": 0,
+              "applied": false
+            },
+            "symbols": [
+              "161890.KS",
+              "000660.KS",
+              "042700.KS"
+            ],
+            "per_trade_budget": 1000000.0,
+            "buy_ratio": 1.0,
+            "sell_ratio": 1.0
+          },
+          "risk": {
+            "day_start_equity": 10000000.0,
+            "equity": 10000000.0,
+            "day_pnl_pct": 0.0,
+            "orders_today": 6,
+            "limits": {
+              "daily_loss_limit_pct": 3.0,
+              "max_position_pct": 30.0,
+              "max_orders_per_day": 20,
+              "cooldown_min": 0,
+              "kill_switch": false
+            },
+            "skipped": []
+          },
+          "account": {
+            "initial_capital": 10000000.0,
+            "cash_balance": 4596270.0,
+            "holdings_value": 5403730.0,
+            "total_equity": 10000000.0,
+            "pnl_pct": 0.0
+          }
+        }
+      ],
+      "risk": {
+        "kill_switch": false,
+        "halt_reason": "",
+        "slots": {},
+        "orders_count": {
+          "20261204": 6
+        },
+        "day_start_equity": {
+          "20261204": 10000000.0
+        }
+      },
+      "created_at": "2026-12-04T02:41:29.025008+00:00"
+    }
+  }
+}

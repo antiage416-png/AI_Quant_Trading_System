@@ -1,5 +1,5 @@
 # 출처: lumina-invest local-py/lumina_local/universe.py @ 3459717
-# 변경: 패키지 위치 이동(qts/data), market_of() 추가.
+# 변경: 패키지 위치 이동(qts/data), market_of() 추가, 종목별 market(KOSPI/KOSDAQ) 필드 추가(M1).
 """퀀트 유니버스 — app/services/stock.py 의 QUANT_STOCKS 를 그대로 옮긴 것.
 
 심볼은 Yahoo 표기(.KS=코스피, .KQ=코스닥). KIS 주문·조회에는 접미사를 떼고 6자리 코드로 보낸다.
@@ -10,39 +10,39 @@ from __future__ import annotations
 QUANT_SECTORS = ("반도체", "IT", "K뷰티")
 QUANT_STOCKS = [
     # ── 반도체 (12) ──
-    {"symbol": "005930.KS", "name": "삼성전자", "sector": "반도체"},
-    {"symbol": "000660.KS", "name": "SK하이닉스", "sector": "반도체"},
-    {"symbol": "042700.KS", "name": "한미반도체", "sector": "반도체"},
-    {"symbol": "000990.KS", "name": "DB하이텍", "sector": "반도체"},
-    {"symbol": "108320.KS", "name": "LX세미콘", "sector": "반도체"},
-    {"symbol": "014680.KS", "name": "한솔케미칼", "sector": "반도체"},
-    {"symbol": "058470.KQ", "name": "리노공업", "sector": "반도체"},
-    {"symbol": "039030.KQ", "name": "이오테크닉스", "sector": "반도체"},
-    {"symbol": "403870.KQ", "name": "HPSP", "sector": "반도체"},
-    {"symbol": "240810.KQ", "name": "원익IPS", "sector": "반도체"},
-    {"symbol": "036930.KQ", "name": "주성엔지니어링", "sector": "반도체"},
-    {"symbol": "357780.KQ", "name": "솔브레인", "sector": "반도체"},
+    {"symbol": "005930.KS", "name": "삼성전자", "sector": "반도체", "market": "KOSPI"},
+    {"symbol": "000660.KS", "name": "SK하이닉스", "sector": "반도체", "market": "KOSPI"},
+    {"symbol": "042700.KS", "name": "한미반도체", "sector": "반도체", "market": "KOSPI"},
+    {"symbol": "000990.KS", "name": "DB하이텍", "sector": "반도체", "market": "KOSPI"},
+    {"symbol": "108320.KS", "name": "LX세미콘", "sector": "반도체", "market": "KOSPI"},
+    {"symbol": "014680.KS", "name": "한솔케미칼", "sector": "반도체", "market": "KOSPI"},
+    {"symbol": "058470.KQ", "name": "리노공업", "sector": "반도체", "market": "KOSDAQ"},
+    {"symbol": "039030.KQ", "name": "이오테크닉스", "sector": "반도체", "market": "KOSDAQ"},
+    {"symbol": "403870.KQ", "name": "HPSP", "sector": "반도체", "market": "KOSDAQ"},
+    {"symbol": "240810.KQ", "name": "원익IPS", "sector": "반도체", "market": "KOSDAQ"},
+    {"symbol": "036930.KQ", "name": "주성엔지니어링", "sector": "반도체", "market": "KOSDAQ"},
+    {"symbol": "357780.KQ", "name": "솔브레인", "sector": "반도체", "market": "KOSDAQ"},
     # ── IT (10) ──
-    {"symbol": "035420.KS", "name": "NAVER", "sector": "IT"},
-    {"symbol": "035720.KS", "name": "카카오", "sector": "IT"},
-    {"symbol": "018260.KS", "name": "삼성에스디에스", "sector": "IT"},
-    {"symbol": "064400.KS", "name": "LG CNS", "sector": "IT"},
-    {"symbol": "259960.KS", "name": "크래프톤", "sector": "IT"},
-    {"symbol": "036570.KS", "name": "엔씨소프트", "sector": "IT"},
-    {"symbol": "307950.KS", "name": "현대오토에버", "sector": "IT"},
-    {"symbol": "012510.KQ", "name": "더존비즈온", "sector": "IT"},
-    {"symbol": "293490.KQ", "name": "카카오게임즈", "sector": "IT"},
-    {"symbol": "263750.KQ", "name": "펄어비스", "sector": "IT"},
+    {"symbol": "035420.KS", "name": "NAVER", "sector": "IT", "market": "KOSPI"},
+    {"symbol": "035720.KS", "name": "카카오", "sector": "IT", "market": "KOSPI"},
+    {"symbol": "018260.KS", "name": "삼성에스디에스", "sector": "IT", "market": "KOSPI"},
+    {"symbol": "064400.KS", "name": "LG CNS", "sector": "IT", "market": "KOSPI"},
+    {"symbol": "259960.KS", "name": "크래프톤", "sector": "IT", "market": "KOSPI"},
+    {"symbol": "036570.KS", "name": "엔씨소프트", "sector": "IT", "market": "KOSPI"},
+    {"symbol": "307950.KS", "name": "현대오토에버", "sector": "IT", "market": "KOSPI"},
+    {"symbol": "012510.KQ", "name": "더존비즈온", "sector": "IT", "market": "KOSDAQ"},
+    {"symbol": "293490.KQ", "name": "카카오게임즈", "sector": "IT", "market": "KOSDAQ"},
+    {"symbol": "263750.KQ", "name": "펄어비스", "sector": "IT", "market": "KOSDAQ"},
     # ── K뷰티 (9) ──
-    {"symbol": "090430.KS", "name": "아모레퍼시픽", "sector": "K뷰티"},
-    {"symbol": "051900.KS", "name": "LG생활건강", "sector": "K뷰티"},
-    {"symbol": "192820.KS", "name": "코스맥스", "sector": "K뷰티"},
-    {"symbol": "161890.KS", "name": "한국콜마", "sector": "K뷰티"},
-    {"symbol": "278470.KS", "name": "에이피알", "sector": "K뷰티"},
-    {"symbol": "257720.KQ", "name": "실리콘투", "sector": "K뷰티"},
-    {"symbol": "237880.KQ", "name": "클리오", "sector": "K뷰티"},
-    {"symbol": "018290.KQ", "name": "브이티", "sector": "K뷰티"},
-    {"symbol": "241710.KQ", "name": "코스메카코리아", "sector": "K뷰티"},
+    {"symbol": "090430.KS", "name": "아모레퍼시픽", "sector": "K뷰티", "market": "KOSPI"},
+    {"symbol": "051900.KS", "name": "LG생활건강", "sector": "K뷰티", "market": "KOSPI"},
+    {"symbol": "192820.KS", "name": "코스맥스", "sector": "K뷰티", "market": "KOSPI"},
+    {"symbol": "161890.KS", "name": "한국콜마", "sector": "K뷰티", "market": "KOSPI"},
+    {"symbol": "278470.KS", "name": "에이피알", "sector": "K뷰티", "market": "KOSPI"},
+    {"symbol": "257720.KQ", "name": "실리콘투", "sector": "K뷰티", "market": "KOSDAQ"},
+    {"symbol": "237880.KQ", "name": "클리오", "sector": "K뷰티", "market": "KOSDAQ"},
+    {"symbol": "018290.KQ", "name": "브이티", "sector": "K뷰티", "market": "KOSDAQ"},
+    {"symbol": "241710.KQ", "name": "코스메카코리아", "sector": "K뷰티", "market": "KOSDAQ"},
 ]
 
 MARKET_INDICES = [
@@ -68,7 +68,10 @@ def name_of(symbol: str) -> str:
 
 
 def market_of(symbol: str) -> str:
-    """Yahoo 접미사로 시장 구분(세율 표 키). .KS → KOSPI, .KQ → KOSDAQ. 그 밖은 오류."""
+    """시장 구분(세율 표 키). 유니버스의 market 필드를 먼저 쓰고, 없으면 접미사 .KS → KOSPI, .KQ → KOSDAQ."""
+    known = (STOCK_MAP.get(symbol) or {}).get("market")
+    if known:
+        return known
     s = str(symbol).upper()
     if s.endswith(".KS"):
         return "KOSPI"

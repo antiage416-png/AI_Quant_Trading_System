@@ -452,3 +452,25 @@ def test_cycle_weight_mode_scales_quantity(tmp_path, monkeypatch):
     for o in cyc.last_stages["plan"].orders:
         w = float(next(r for r in o.reasons if "ML 수량 계수" in r).split()[-1])
         assert o.qty == max(1, int(int(s.per_trade_budget * s.buy_ratio / o.price) * w))
+
+
+def test_adoption_requires_nonoverlap_t():
+    """2026-12 결정: 겹침 없는 t ≥ 2 — IC 평균·양수 비율만 넘는 잡음은 불채택."""
+    ev = {"ic": {"ic_mean": 0.03, "ic_positive_ratio": 0.6, "t_stat_nonoverlap": 1.4}}
+    cfg = replace(CFG, adoption={**CFG.adoption, "require_sharpe_improvement": False})
+    v = judge_adoption(ev, None, cfg)
+    t = next(c for c in v["checks"] if c["name"] == "t_nonoverlap")
+    assert t["ok"] is False and v["adopted"] is False
+    ev["ic"]["t_stat_nonoverlap"] = 2.1
+    assert judge_adoption(ev, None, cfg)["adopted"] is True
+
+
+def test_backtest_window_drops_late_listed_symbol_when_longer():
+    from qts.calendar import KrxCalendar
+
+    cal = KrxCalendar({}, [2025])
+    p = mock_panel(SYMBOLS[:4], CAL.trading_days("2024-06-03", "2025-06-30"))
+    p.close.loc[: pd.Timestamp("2025-04-30"), SYMBOLS[3]] = np.nan  # 5월 상장 종목
+    a, b, syms, notes = backtest_window(p, cal, SYMBOLS[:4], "2025-01-02", "2025-06-30")
+    assert syms == SYMBOLS[:3] and a == pd.Timestamp("2025-01-02").date()
+    assert any("중간 상장" in n for n in notes)

@@ -28,10 +28,13 @@
   "adoption": {
     "min_ic_mean": 0.02,
     "min_ic_positive_ratio": 0.55,
+    "min_t_nonoverlap": 2.0,
+    "_min_t_nonoverlap_note": "2026-12 사용자 결정: h일 간격(겹침 없는) IC 표본의 t값 ≥ 2. 날짜별 IC 는 5일 라벨이 겹쳐 t 가 부풀려진다.",
     "require_sharpe_improvement": true,
     "use": "rank"
   },
   "adoption_spec": "ma-cross-basic",
   "_adoption_spec_note": "F-M5 '같은 규칙의 ML off 대비 표본 외 샤프 개선' 판정에 쓰는 기본 스펙(drafts 또는 approved). `qts ml train --spec` 으로 바꿀 수 있다.",
-  "retrain_days": 7
+  "retrain_days": 7,
+  "_retrain_note": "2026-12 사용자 결정: 구간 경계는 고정하고 연 1회 수동으로 굴린다. 주 1회 재학습은 같은 구간·새 데이터 해시로 다시 검증·등록하는 것이며 trained_until 은 검증 끝에서 멈춘다. 경계를 옮기면 periods_hash 가 바뀌고 새 최종 평가 구간이 생긴다(이전 모델은 final-eval 거부)."
 }

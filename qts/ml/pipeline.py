@@ -58,6 +58,7 @@ class MlConfig:
         default_factory=lambda: {
             "min_ic_mean": 0.02,
             "min_ic_positive_ratio": 0.55,
+            "min_t_nonoverlap": 2.0,
             "require_sharpe_improvement": True,
             "use": "rank",
         }
@@ -198,24 +199,37 @@ def backtest_window(
         notes.append(f"구간 안 시세가 없는 종목 제외: {dropped}")
     if not syms:
         raise ValueError("비교 백테스트 구간에 시세가 있는 종목이 없습니다.")
-    day_set = set(days)
-    extra = {ts.date() for ts in close.index} - day_set
-    ok = []
-    for d in days:
-        ts = pd.Timestamp(d)
-        good = ts in close.index and bool((close.loc[ts, syms] > 0).all())
-        ok.append(good)
-    best, cur = (0, -1), None
-    for i, good in enumerate(ok):
-        # 휴장일 시세가 끼어 있으면 그 앞뒤를 끊는다
-        if good and cur is not None and any(days[i - 1] < x < days[i] for x in extra):
-            cur = None
-        if good:
-            cur = i if cur is None else cur
-            if i - cur > best[1] - best[0]:
-                best = (cur, i)
-        else:
-            cur = None
+    extra = {ts.date() for ts in close.index} - set(days)
+
+    def longest(cols: list[str]) -> tuple[tuple[int, int], list[bool]]:
+        ok = [pd.Timestamp(d) in close.index and bool((close.loc[pd.Timestamp(d), cols] > 0).all()) for d in days]
+        best, cur = (0, -1), None
+        for i, good in enumerate(ok):
+            # 휴장일 시세가 끼어 있으면 그 앞뒤를 끊는다
+            if good and cur is not None and any(days[i - 1] < x < days[i] for x in extra):
+                cur = None
+            if good:
+                cur = i if cur is None else cur
+                if i - cur > best[1] - best[0]:
+                    best = (cur, i)
+            else:
+                cur = None
+        return best, ok
+
+    best, ok = longest(syms)
+    # 구간 중간에 상장한 종목 때문에 구간이 짧아지면 그 종목을 빼는 쪽이 더 긴지 비교한다(긴 쪽 선택, 메모).
+    first = {x: close[x].first_valid_index() for x in syms}
+    late = [x for x in syms if first[x] is not None and first[x].date() > days[0]]
+    if late:
+        rest = [x for x in syms if x not in late]
+        if rest:
+            best2, ok2 = longest(rest)
+            if best2[1] - best2[0] > best[1] - best[0]:
+                best, ok, syms = best2, ok2, rest
+                notes.append(
+                    "구간 중간 상장 종목 제외(구간을 더 길게): "
+                    + ", ".join(f"{x}(첫 시세 {first[x].date()})" for x in late)
+                )
     if best[1] < 0:
         raise ValueError("모든 종목 시세가 갖춰진 거래일이 없습니다.")
     a, b = days[best[0]], days[best[1]]
@@ -325,6 +339,16 @@ def judge_adoption(ev: dict, cmp: Compare | None, cfg: MlConfig) -> dict:
             "ok": ic["ic_positive_ratio"] is not None and ic["ic_positive_ratio"] >= ad["min_ic_positive_ratio"],
         },
     ]
+    if ad.get("min_t_nonoverlap") is not None:
+        t = ic.get("t_stat_nonoverlap")
+        checks.append(
+            {
+                "name": "t_nonoverlap",
+                "value": t,
+                "threshold": f">= {ad['min_t_nonoverlap']}",
+                "ok": t is not None and t >= ad["min_t_nonoverlap"],
+            }
+        )
     if ad.get("require_sharpe_improvement", True):
         use = ad.get("use", "rank")
         if cmp is None or use not in cmp.results or "off" not in cmp.results:

@@ -13,9 +13,11 @@ from qts import strategy
 from qts.calendar import KrxCalendar
 from qts.data.market_data import mock_candles
 from qts.data.panel import mock_panel
-from qts.features import indicators
+from qts.features import formula, indicators
 from qts.strategy import aggressive
+from qts.strategy import signal as spec_signal
 from qts.strategy.signals import build_signals, symbol_signals
+from qts.strategy.spec import SPEC_ROOT, load_spec
 from qts.validation.prefix import find_changed_prefixes
 
 
@@ -92,6 +94,75 @@ def _spec_states(spec_id):
     return lambda c: symbol_signals(c, spec)
 
 
+# ── formula DSL 함수 (M2): 함수마다 대표 산식 하나. 새 DSL 함수는 여기에 추가 ─────────
+def _ohlcv(n: int = 150) -> pd.DataFrame:
+    days = KrxCalendar({}, [2025]).trading_days("2025-01-01", "2025-12-31")[:n]
+    p = mock_panel(["005930.KS"], days)
+    return formula.frame_from_panel(p, "005930.KS")
+
+
+DSL_EXPRS = {
+    "sma": "sma(close, 10)",
+    "ema": "ema(close, 10)",
+    "rsi": "rsi(close, 14)",
+    "macd": "macd(close)",
+    "macd_signal": "macd_signal(close, 12, 26, 9)",
+    "macd_hist": "macd_hist(close)",
+    "bb_upper": "bb_upper(close, 20, 2)",
+    "bb_mid": "bb_mid(close, 20)",
+    "bb_lower": "bb_lower(close, n=20, k=2.5)",
+    "atr": "atr(14)",
+    "std": "std(close, 20)",
+    "highest": "highest(high, 20)",
+    "lowest": "lowest(low, 20)",
+    "sum": "sum(volume, 5)",
+    "mean": "mean(close, 5)",
+    "shift": "shift(close, 3)",
+    "change": "change(close, 2)",
+    "pct_change": "pct_change(close, 5)",
+    "zscore": "zscore(close, 20)",
+    "normalize": "normalize(volume, 20)",
+    "rank": "rank(close, 20)",
+    "crossover": "crossover(ema(close, 5), ema(close, 20))",
+    "crossunder": "crossunder(ema(close, 5), ema(close, 20))",
+    "where": "where(rsi(close) < 50, 1, -1)",
+    "abs": "abs(change(close))",
+    "log": "log(close)",
+    "sqrt": "sqrt(volume)",
+    "sign": "sign(change(close))",
+    "clip": "clip(zscore(close, 20), -1, 1)",
+    "max": "max(open, close)",
+    "min": "min(open, close)",
+    "nz": "nz(shift(close, 1), 0)",
+    "typical": "typical()",
+    "vwap": "vwap(20)",
+    "obv": "obv()",
+    "barssince": "barssince(crossover(ema(close, 5), ema(close, 20)))",
+}
+DRAFT_IDS = sorted(p.stem for p in (SPEC_ROOT / "drafts").glob("*.json"))
+
+
+def _dsl(expr: str):
+    return lambda df: formula.Evaluator(df).eval(expr)
+
+
+def _draft_states(spec_id: str):
+    spec = load_spec(SPEC_ROOT / "drafts" / f"{spec_id}.json")
+
+    def calc(df):
+        sig = spec_signal.symbol_signals(df, spec)
+        return pd.DataFrame({"entry": sig.entry, "exit": sig.exit, "state": sig.state, "score": sig.score})
+
+    return calc
+
+
+def test_dsl_registry_covers_all_functions():
+    """DSL 함수를 추가했는데 등록부에 없으면 실패한다(PRD F-V1)."""
+    assert set(DSL_EXPRS) == set(formula.FUNCTION_NAMES)
+    for name, expr in DSL_EXPRS.items():
+        assert name in formula.referenced_names(expr)[1]
+
+
 # ── 등록부: 지표·신호 함수 전부. 새 지표·DSL 함수·피처는 여기에 추가한다 ─────────
 REGISTRY = [
     ("features.calc_sma(5)", _closes, lambda c: indicators.calc_sma(c, 5)),
@@ -105,6 +176,8 @@ REGISTRY = [
     *[(f"strategy.signals.symbol_signals({sid})", _closes, _spec_states(sid)) for sid in strategy.available()],
     ("strategy.signals.build_signals(패널)", _panel_close, lambda df: pd.concat(build_signals(df), axis=1)),
     ("day47.ma_cross_signals", day47_prices, ma_cross_signals),
+    *[(f"formula.{name}: {expr}", _ohlcv, _dsl(expr)) for name, expr in DSL_EXPRS.items()],
+    *[(f"strategy.signal.symbol_signals(drafts/{sid})", _ohlcv, _draft_states(sid)) for sid in DRAFT_IDS],
 ]
 
 
@@ -135,8 +208,13 @@ def rsi_with_shift(closes: list[float]) -> list:
 
 @pytest.mark.parametrize(
     "make_input,calculator",
-    [(day47_prices, ma_cross_with_future), (_closes, sma_with_future), (_closes, rsi_with_shift)],
-    ids=["day47.shift(-1)", "list.future_close", "rsi.shift(-1)"],
+    [
+        (day47_prices, ma_cross_with_future),
+        (_closes, sma_with_future),
+        (_closes, rsi_with_shift),
+        (_ohlcv, lambda df: formula.Evaluator(df).series("sma(close, 5)").shift(-1)),
+    ],
+    ids=["day47.shift(-1)", "list.future_close", "rsi.shift(-1)", "dsl.sma.shift(-1)"],
 )
 def test_future_leak_is_detected(make_input, calculator):
     data = make_input()

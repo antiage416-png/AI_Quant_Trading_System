@@ -1,6 +1,9 @@
 # 출처: lumina-invest local-py/lumina_local/strategy.py @ 3459717
-# 변경: 위치 이동(qts/strategy/spec.py), STRATEGY_DIR=레포 루트 strategies/.
-"""전략 스펙 — strategies/<id>.json 을 읽어 시그널을 다시 판정한다.
+# 변경: 위치 이동(qts/strategy/legacy.py), STRATEGY_DIR=레포 루트 strategies/legacy/ (M2 에서 새 스펙과 분리).
+"""(구) local-py 전략 스펙 — strategies/legacy/<id>.json 을 읽어 시그널을 다시 판정한다.
+
+M2 부터 실매매·백테스트 기본 경로는 formula DSL 스펙(qts/strategy/spec.py)이다. 이 모듈은 M0 사이클(AutoTrader)
+대조, legacy 백테스트 비교, 공격 모드(숨김) 경로에서만 쓴다.
 
 app 은 domain-rag-lab 서버에서 스펙을 받아왔지만(strategy_loader), 로컬에서는 같은 스키마의
 JSON 파일을 쓴다. 평가 로직(apply_strategy_spec_to_symbols / evaluate_spec_rules /
@@ -26,7 +29,7 @@ from ..config import BASE_DIR
 
 logger = logging.getLogger(__name__)
 
-STRATEGY_DIR = BASE_DIR / "strategies"
+STRATEGY_DIR = BASE_DIR / "strategies" / "legacy"
 
 # stock.py 지표 점수(대략 -8~+8)를 스펙 임계값([-1,1])과 비교하기 위한 정규화 분모
 SIGNAL_SCORE_SCALE = 8.0

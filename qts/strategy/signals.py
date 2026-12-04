@@ -1,4 +1,4 @@
-"""지표 점수 → **상태 신호**(보유해야 하는가 0/1) 증분 계산 (PRD F-S5, 결함 #3).
+"""(구) 지표 점수·local-py 스펙 → **상태 신호**(보유해야 하는가 0/1) 증분 계산 (PRD F-S5, 결함 #3).
 
 local-py 백테스트는 봉마다 `quant_indicators(candles[:i+1])` 를 다시 불러 O(n²) 였다. 여기서는 지표 시계열을
 한 번만 계산하고 `generate_signal(at=t)` 로 각 시점을 판정한다. 지표가 모두 접두사 불변이므로 결과는
@@ -13,7 +13,7 @@ from __future__ import annotations
 import pandas as pd
 
 from ..features.indicators import calc_bollinger, calc_rsi, calc_sma, generate_signal
-from .spec import apply_to_signal
+from .legacy import apply_to_signal
 
 MIN_BARS = 20  # quant_indicators 가 시그널을 내는 최소 봉 수
 RULE_LOOKBACK = 100  # quant_indicators 가 규칙 평가에 넘기는 종가 개수(closes[-100:])

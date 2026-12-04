@@ -79,7 +79,12 @@ class Settings:
     symbol_source: str = "ai"  # ai = 점수 상위 N / manual = selected_symbols
     selected_symbols: list[str] = field(default_factory=list)
     ai_top_n: int = 3
-    strategy_id: str = ""  # strategies/<id>.json 을 쓰면 스펙 규칙으로 판정
+    strategy_id: str = ""  # strategies/<id>/v<n>.json (approved) 을 쓰면 스펙 규칙으로 판정
+    signal_mode: str = "spec"  # spec = approved 스펙 규칙(기본) / custom = 점수 임계값 + MA20 추세 필터 (PRD F-C1)
+    spec_universe_strict: bool = True  # 스펙 universe 밖 종목은 규칙 미적용·매수 안 함 (PRD F-S3)
+    custom_buy_score: int = 1
+    custom_sell_score: int = -1
+    custom_trend_filter: bool = True
     candle_period: str = "2y"
     candle_cache_hours: float = 6.0
 
@@ -104,7 +109,7 @@ class Settings:
     aggressive_max_orders_per_day: int = 300
     aggressive_max_buys_per_cycle: int = 2
     aggressive_max_sells_per_cycle: int = 3
-    aggressive_force_buy: bool = True
+    aggressive_force_buy: bool = False  # PRD F-C1: 공격 모드는 1차 제외, force_buy 기본 OFF
     aggressive_take_profit_pct: float = 1.5
     aggressive_stop_loss_pct: float = 1.0
 
@@ -130,6 +135,11 @@ class Settings:
             selected_symbols=_list("QUANT_SELECTED_SYMBOLS", []),
             ai_top_n=_int("QUANT_AI_TOP_N", 3),
             strategy_id=_str("QUANT_STRATEGY_ID", ""),
+            signal_mode=_str("QUANT_SIGNAL_MODE", "spec").lower(),
+            spec_universe_strict=_bool("QUANT_SPEC_UNIVERSE_STRICT", True),
+            custom_buy_score=_int("QUANT_CUSTOM_BUY_SCORE", 1),
+            custom_sell_score=_int("QUANT_CUSTOM_SELL_SCORE", -1),
+            custom_trend_filter=_bool("QUANT_CUSTOM_TREND_FILTER", True),
             candle_period=_str("QUANT_CANDLE_PERIOD", "2y"),
             candle_cache_hours=_float("QUANT_CANDLE_CACHE_HOURS", 6.0),
             initial_capital=_float("QUANT_INITIAL_CAPITAL", 10_000_000.0),
@@ -148,7 +158,7 @@ class Settings:
             aggressive_max_orders_per_day=_int("QUANT_AGGRESSIVE_MAX_ORDERS_PER_DAY", 300),
             aggressive_max_buys_per_cycle=_int("QUANT_AGGRESSIVE_MAX_BUYS_PER_CYCLE", 2),
             aggressive_max_sells_per_cycle=_int("QUANT_AGGRESSIVE_MAX_SELLS_PER_CYCLE", 3),
-            aggressive_force_buy=_bool("QUANT_AGGRESSIVE_FORCE_BUY", True),
+            aggressive_force_buy=_bool("QUANT_AGGRESSIVE_FORCE_BUY", False),
             aggressive_take_profit_pct=_float("QUANT_AGGRESSIVE_TAKE_PROFIT_PCT", 1.5),
             aggressive_stop_loss_pct=_float("QUANT_AGGRESSIVE_STOP_LOSS_PCT", 1.0),
             kis_app_key=_str("KIS_APP_KEY", ""),
@@ -192,6 +202,7 @@ class Settings:
             mode=self.mode if self.mode in ("paper", "live") else "paper",
             broker=self.broker if self.broker in ("auto", "mock", "kis") else "auto",
             symbol_source=self.symbol_source if self.symbol_source in ("ai", "manual") else "ai",
+            signal_mode=self.signal_mode if self.signal_mode in ("spec", "custom") else "spec",
             per_trade_budget=max(10_000.0, min(self.per_trade_budget, 10_000_000.0)),
             buy_ratio=max(0.1, min(self.buy_ratio, 1.0)),
             sell_ratio=max(0.1, min(self.sell_ratio, 1.0)),

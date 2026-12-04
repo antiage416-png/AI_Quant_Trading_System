@@ -1,0 +1,69 @@
+{
+  "id": "tpl-volnorm-momentum",
+  "version": 0,
+  "checksum": "1ad54aaeb650ad32",
+  "status": "draft",
+  "name": "변동성 정규화 모멘텀",
+  "description": "20일 수익률을 변동성으로 나눈 정규화 모멘텀이 1 이상이면 매수",
+  "source": "lumina-invest formula.py TEMPLATES '변동성 정규화 모멘텀'",
+  "universe": [
+    "005930.KS",
+    "000660.KS",
+    "042700.KS",
+    "000990.KS",
+    "108320.KS",
+    "014680.KS",
+    "058470.KQ",
+    "039030.KQ",
+    "403870.KQ",
+    "240810.KQ",
+    "036930.KQ",
+    "357780.KQ",
+    "035420.KS",
+    "035720.KS",
+    "018260.KS",
+    "064400.KS",
+    "259960.KS",
+    "036570.KS",
+    "307950.KS",
+    "012510.KQ",
+    "293490.KQ",
+    "263750.KQ",
+    "090430.KS",
+    "051900.KS",
+    "192820.KS",
+    "161890.KS",
+    "278470.KS",
+    "257720.KQ",
+    "237880.KQ",
+    "018290.KQ",
+    "241710.KQ"
+  ],
+  "entry": "clip(pct_change(close, 20) / (std(pct_change(close, 1), 20) * sqrt(20)), -3, 3) > 1",
+  "exit": "pct_change(close, 20) < 0",
+  "indicator": "clip(pct_change(close, 20) / (std(pct_change(close, 1), 20) * sqrt(20)), -3, 3)",
+  "params": {},
+  "ml": {
+    "enabled": false,
+    "model_id": null,
+    "use": "rank"
+  },
+  "position_sizing": {
+    "max_symbols": 5,
+    "risk_per_trade_pct": 1.0,
+    "atr_mult": 2.0
+  },
+  "stops": {
+    "take_profit_pct": null,
+    "stop_loss_pct": null
+  },
+  "acceptance": {
+    "max_mdd_pct": 20.0,
+    "min_trades": 30,
+    "min_cagr_pct": 0.0,
+    "must_beat_baseline": true
+  },
+  "backtest_result": null,
+  "approved_at": null,
+  "retired_at": null
+}

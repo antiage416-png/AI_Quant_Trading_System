@@ -1,0 +1,71 @@
+{
+  "id": "momentum-breakout",
+  "version": 0,
+  "checksum": "9b2338082a127359",
+  "status": "draft",
+  "name": "20일 신고가 돌파",
+  "description": "20일 신고가 돌파 시 진입, 20일 신저가 이탈 시 청산.",
+  "source": "local-py strategies/momentum-breakout.json v1 (momentum breakout_high / breakdown_low)",
+  "universe": [
+    "005930.KS",
+    "000660.KS",
+    "042700.KS",
+    "000990.KS",
+    "108320.KS",
+    "014680.KS",
+    "058470.KQ",
+    "039030.KQ",
+    "403870.KQ",
+    "240810.KQ",
+    "036930.KQ",
+    "357780.KQ",
+    "035420.KS",
+    "035720.KS",
+    "018260.KS",
+    "064400.KS",
+    "259960.KS",
+    "036570.KS",
+    "307950.KS",
+    "012510.KQ",
+    "293490.KQ",
+    "263750.KQ",
+    "090430.KS",
+    "051900.KS",
+    "192820.KS",
+    "161890.KS",
+    "278470.KS",
+    "257720.KQ",
+    "237880.KQ",
+    "018290.KQ",
+    "241710.KQ"
+  ],
+  "entry": "close > highest(shift(close, 1), w)",
+  "exit": "close < lowest(shift(close, 1), w)",
+  "indicator": "where(rsi(close, 14) < 30, 2, where(rsi(close, 14) > 70, -2, 0)) + where(crossover(sma(close, 5), sma(close, 20)), 3, where(crossunder(sma(close, 5), sma(close, 20)), -3, where(sma(close, 5) > sma(close, 20), 1, where(sma(close, 20) > 0, -1, 0)))) + where(close < sma(close, 20) - 2 * std(close, 20) * sqrt(19 / 20), 1, where(close > sma(close, 20) + 2 * std(close, 20) * sqrt(19 / 20), -1, 0))",
+  "params": {
+    "w": 20.0
+  },
+  "ml": {
+    "enabled": false,
+    "model_id": null,
+    "use": "rank"
+  },
+  "position_sizing": {
+    "max_symbols": 2,
+    "risk_per_trade_pct": 1.0,
+    "atr_mult": 2.0
+  },
+  "stops": {
+    "take_profit_pct": null,
+    "stop_loss_pct": null
+  },
+  "acceptance": {
+    "max_mdd_pct": 20.0,
+    "min_trades": 30,
+    "min_cagr_pct": 0.0,
+    "must_beat_baseline": true
+  },
+  "backtest_result": null,
+  "approved_at": null,
+  "retired_at": null
+}

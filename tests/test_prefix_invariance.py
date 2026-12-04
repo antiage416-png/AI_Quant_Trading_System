@@ -14,6 +14,8 @@ from qts.calendar import KrxCalendar
 from qts.data.market_data import mock_candles
 from qts.data.panel import mock_panel
 from qts.features import formula, indicators
+from qts.ml import features as ml_features
+from qts.ml.model import prepare as ml_prepare
 from qts.strategy import aggressive
 from qts.strategy import signal as spec_signal
 from qts.strategy.signals import build_signals, symbol_signals
@@ -163,6 +165,43 @@ def test_dsl_registry_covers_all_functions():
         assert name in formula.referenced_names(expr)[1]
 
 
+# ── ML 피처 (M3, PRD F-M1) ─────────────────────────────────────────────
+ML_SYMBOLS = ["005930.KS", "000660.KS", "035420.KS", "051910.KS", "006400.KS", "035720.KS"]
+
+
+def _ml_feature(name: str):
+    return lambda df: ml_features.FEATURES[name](df)
+
+
+def _ml_panel_wide(n: int = 150) -> pd.DataFrame:
+    """날짜 행 × (필드, 종목) 열 — 앞 N행 = 앞 N일 패널."""
+    days = KrxCalendar({}, [2025]).trading_days("2025-01-01", "2025-12-31")[:n]
+    p = mock_panel(ML_SYMBOLS, days)
+    return pd.concat({f: getattr(p, f) for f in ("open", "high", "low", "close", "volume")}, axis=1)
+
+
+def _ml_cross_section(wide: pd.DataFrame) -> pd.DataFrame:
+    """패널 → 피처 → 날짜별 단면 z-score(pooled 입력). 라벨(미래)은 빼고 날짜 행으로 되돌린다."""
+    from qts.data.panel import PricePanel
+
+    panel = PricePanel(**{f: wide[f] for f in ("open", "high", "low", "close", "volume")})
+    names = list(ml_features.DEFAULT_FEATURES)
+    data = ml_prepare(ml_features.panel_dataset(panel, names, 5), names, "pooled")
+    return data.pivot(index="date", columns="symbol", values=names)
+
+
+def test_ml_registry_covers_all_features():
+    """ML 피처를 추가했는데 등록부에 없으면 실패한다(PRD F-V1)."""
+    registered = {r[0].removeprefix("ml.features.") for r in REGISTRY if r[0].startswith("ml.features.")}
+    assert registered == set(ml_features.FEATURES)
+
+
+def test_ml_label_is_future_by_design():
+    """라벨은 미래 수익률이므로 접두사 불변이 아니어야 한다(검사기가 실제로 잡는지 확인)."""
+    calc = lambda df: ml_features.forward_return(df, 5)[0]  # noqa: E731
+    assert find_changed_prefixes(_ohlcv(), calc, list(range(20, 150)))
+
+
 # ── 등록부: 지표·신호 함수 전부. 새 지표·DSL 함수·피처는 여기에 추가한다 ─────────
 REGISTRY = [
     ("features.calc_sma(5)", _closes, lambda c: indicators.calc_sma(c, 5)),
@@ -178,6 +217,8 @@ REGISTRY = [
     ("day47.ma_cross_signals", day47_prices, ma_cross_signals),
     *[(f"formula.{name}: {expr}", _ohlcv, _dsl(expr)) for name, expr in DSL_EXPRS.items()],
     *[(f"strategy.signal.symbol_signals(drafts/{sid})", _ohlcv, _draft_states(sid)) for sid in DRAFT_IDS],
+    *[(f"ml.features.{name}", _ohlcv, _ml_feature(name)) for name in ml_features.FEATURES],
+    ("ml.pipeline 단면 z-score(패널)", _ml_panel_wide, _ml_cross_section),
 ]
 
 

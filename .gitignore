@@ -1,7 +1,18 @@
-refs/
+# 참고 레포(읽기 전용)
+/refs/
+# 비밀·로컬 산출물 — 키·계좌번호·토큰 캐시·장부 DB는 커밋하지 않는다
 .env
-data/
-runs/
-models/
+/data/
+/runs/
+/models/
+*.db
+*.db-wal
+*.db-shm
+kis_token.json
+# 파이썬
 .venv/
 __pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+.ruff_cache/

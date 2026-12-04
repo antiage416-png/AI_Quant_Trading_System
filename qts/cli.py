@@ -1,5 +1,5 @@
 # 출처: lumina-invest local-py/lumina_local/cli.py @ 3459717
-# 변경: import 경로 변경, SQLite 저장소 사용, --broker / migrate-state 추가.
+# 변경: import 경로 변경, SQLite 저장소 사용, --broker / migrate-state 추가, backtest 를 엔진 v2 로 교체(M1).
 """qts CLI (`python -m qts.cli <명령>` 또는 설치 후 `qts <명령>`).
 
 qts signals                              # 지표·시그널만 본다(주문 없음)
@@ -24,7 +24,6 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import strategy
-from .backtest.legacy import run as run_backtest
 from .broker import build_market_client
 from .config import Settings
 from .data.market_data import MarketData, is_krx_market_open
@@ -191,31 +190,94 @@ def cmd_orders(args) -> int:
     return 0
 
 
+def _spec_symbols(spec: dict | None, explicit: list[str] | None) -> list[str]:
+    """대상 종목: --symbols > 스펙 universe(6자리 코드) > 유니버스 31종목 전체."""
+    if explicit:
+        return list(explicit)
+    codes = [str(c)[:6] for c in ((spec or {}).get("universe") or [])]
+    if codes:
+        return [x["symbol"] for x in QUANT_STOCKS if x["symbol"][:6] in codes]
+    return [x["symbol"] for x in QUANT_STOCKS]
+
+
+def _pct(x) -> str:
+    return "-" if x is None else f"{x * 100:+.2f}%"
+
+
 def cmd_backtest(args) -> int:
+    import time
+
+    from .backtest.costs import load_costs
+    from .backtest.data import load_inputs, signals_for
+    from .backtest.engine import BacktestParams, DataMissingError
+    from .backtest.engine import run_backtest as run_v2
+    from .backtest.runs import save_run
+
     s = _settings_from_args(args)
-    market = MarketData(s, build_market_client(s))
     spec = strategy.load(s.strategy_id) if s.strategy_id else None
-    for symbol in args.symbols or [x["symbol"] for x in QUANT_STOCKS[:5]]:
-        data = market.daily_candles(symbol, period=args.period)
-        result = run_backtest(
-            symbol,
-            data.get("candles") or [],
-            spec,
-            initial_capital=s.initial_capital,
-            buy_ratio=s.buy_ratio,
-            sell_ratio=1.0,
-            per_trade_budget=s.per_trade_budget,
-            fee_bps=args.fee_bps,
-        )
-        if result.get("error"):
-            print(f"{symbol}: {result['error']}")
-            continue
+    if s.strategy_id and spec is None:
         print(
-            f"{symbol} {STOCK_MAP.get(symbol, {}).get('name', '')} [{result['strategy']}] "
-            f"{result['bars']}봉 · 거래 {result['trades']}건 · 승률 {result['win_rate_pct']}% · "
-            f"수익 {result['return_pct']:+.2f}% (매수후보유 {result['buy_and_hold_pct']:+.2f}%) · "
-            f"MDD {result['max_drawdown_pct']:.2f}%"
+            f"전략 스펙을 찾을 수 없습니다: {s.strategy_id} (사용 가능: {', '.join(strategy.available())})",
+            file=sys.stderr,
         )
+        return 2
+    symbols = _spec_symbols(spec, args.symbols)
+    costs = load_costs(s.costs_path)
+    params = BacktestParams.from_settings(s, spec)
+    started = time.perf_counter()
+    try:
+        panel, calendar, notes = load_inputs(s, symbols, args.start, args.end)
+        t_data = time.perf_counter()
+        state, score = signals_for(panel, spec)
+        t_signal = time.perf_counter()
+        result = run_v2(state, panel, spec, costs, args.start, args.end, params=params, calendar=calendar, scores=score)
+    except (DataMissingError, ValueError) as exc:
+        print(f"백테스트 중단: {exc}", file=sys.stderr)
+        return 1
+    t_engine = time.perf_counter()
+    result.warnings[:0] = notes
+    out = None
+    if not args.no_save:
+        out = save_run(
+            result,
+            spec,
+            costs,
+            panel,
+            run_root=Path(args.runs_dir) if args.runs_dir else None,
+            extra_config={"market_data_source": s.market_data_source, "notes": notes},
+        )
+    elapsed = time.perf_counter() - started
+
+    m, b = result.metrics, result.metrics.get("baseline_buy_and_hold") or {}
+    eq, tr = m["equity"], m["trades"]
+    print(
+        f"[{(spec or {}).get('strategy_id') or '기본 지표 점수'}] {result.start} ~ {result.end} "
+        f"{len(result.symbols)}종목 {eq['bars']}봉 / 시세={s.market_data_source}"
+    )
+    for w in result.warnings:
+        print(f"  ! {w}")
+    print(f"{'':<10}{'최종자산':>16}{'총수익':>10}{'CAGR':>9}{'MDD':>9}{'샤프':>7}{'거래':>6}")
+    for label, mm, fe in (("전략", eq, m["final_equity"]), ("B&H", b.get("equity") or {}, b.get("final_equity"))):
+        if not mm:
+            continue
+        sharpe = "-" if mm.get("sharpe") is None else f"{mm['sharpe']:.2f}"
+        trades = tr["trades"] if label == "전략" else (b.get("trades") or {}).get("trades", 0)
+        print(
+            f"{label:<10}{float(fe):>16,.0f}{_pct(mm['total_return']):>10}{_pct(mm['cagr']):>9}"
+            f"{_pct(mm['mdd']):>9}{sharpe:>7}{trades:>6}"
+        )
+    payoff = "-" if tr["payoff_ratio"] is None else f"{tr['payoff_ratio']:.2f}"
+    hold = "-" if tr["avg_holding_days"] is None else f"{tr['avg_holding_days']:.1f}"
+    print(
+        f"거래 단위: 승률 {_pct(tr['win_rate'])} / 손익비 {payoff} / 평균 보유 {hold}일 / "
+        f"거래당 비용 {tr['avg_cost_per_trade']}원 / 주문 {tr['orders']}"
+    )
+    print(
+        f"소요 {elapsed:.2f}초 (데이터 {t_data - started:.2f} · 신호 {t_signal - t_data:.2f} · "
+        f"엔진+기준선 {t_engine - t_signal:.2f} · 저장 {elapsed - (t_engine - started):.2f})"
+    )
+    if out:
+        print(f"결과 저장: {out}")
     return 0
 
 
@@ -318,10 +380,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--limit", type=int, default=20)
     p.set_defaults(func=cmd_orders)
 
-    p = sub.add_parser("backtest", parents=[common], help="단일 종목 백테스트")
-    p.add_argument("symbols", nargs="*", help="종목(미지정 시 유니버스 상위 5개)")
-    p.add_argument("--period", default="2y")
-    p.add_argument("--fee-bps", type=float, default=25.0, help="왕복 비용(bp). 기본 25 = 0.25%%")
+    p = sub.add_parser("backtest", parents=[common], help="포트폴리오 백테스트(엔진 v2, 다음 거래일 시가 체결)")
+    p.add_argument("--spec", dest="strategy_id", help="strategies/<id>.json (미지정 시 기본 지표 점수)")
+    p.add_argument("--start", required=True, help="시작일 YYYY-MM-DD")
+    p.add_argument("--end", required=True, help="종료일 YYYY-MM-DD")
+    p.add_argument("--no-save", action="store_true", help="runs/ 에 저장하지 않는다")
+    p.add_argument("--runs-dir", help="결과 저장 위치(기본: 레포 루트 runs/)")
     p.set_defaults(func=cmd_backtest)
 
     p = sub.add_parser("kill", parents=[common], help="비상 정지")

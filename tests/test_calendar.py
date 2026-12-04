@@ -48,7 +48,7 @@ def test_day45_complete_dates(cal):
 
 def test_unregistered_year_is_error(cal):
     with pytest.raises(ValueError, match="등록되지 않았습니다"):
-        cal.is_trading_day("2024-12-30")
+        cal.is_trading_day("2020-12-30")
 
 
 def test_end_of_registered_years_returns_none():
@@ -58,10 +58,29 @@ def test_end_of_registered_years_returns_none():
 
 def test_unverified_year_warns(cal, caplog):
     with caplog.at_level(logging.WARNING, logger="qts.calendar"):
-        assert cal.next_trading_day("2025-12-30") == date(2026, 1, 2)
+        assert cal.next_trading_day("2026-12-30") == date(2027, 1, 4)  # 2027 은 미확인 초안
     assert "미확인" in caplog.text
 
 
 def test_weekend_holiday_rejected():
     with pytest.raises(ValueError, match="주말"):
         KrxCalendar({date(2025, 6, 7): "토요일"}, [2025])
+
+
+def test_registered_holidays_2021_2027():
+    """M3 후속: 2021~2024 확인 등록, 2026 제헌절 휴장 확인(verified), 2027 은 KRX 공지 전 초안(미확인)."""
+    import json
+
+    from qts.calendar import load_calendar
+    from qts.config import CONFIG_DIR
+
+    cal = load_calendar()
+    assert {2021, 2022, 2023, 2024, 2025, 2026, 2027} <= set(cal.years)
+    assert cal.unverified_years == frozenset({2027})
+    counts = {y: len(cal.trading_days(f"{y}-01-01", f"{y}-12-31")) for y in (2021, 2022, 2023, 2024, 2025)}
+    assert counts == {2021: 248, 2022: 246, 2023: 245, 2024: 244, 2025: 242}
+    assert not cal.is_trading_day("2026-07-17")  # 제헌절(2026 공휴일 재지정, KRX 2026-05-20 발표)
+    # Yahoo 결측일은 휴장일이 아니다(정상 거래일)
+    gaps = json.loads((CONFIG_DIR / "krx_holidays.json").read_text(encoding="utf-8"))["_known_data_gaps"]
+    for day in (k for k in gaps if not k.startswith("_")):
+        assert cal.is_trading_day(day), day

@@ -172,7 +172,7 @@ def test_case3_sell_across_2025_2026_tax_boundary(costs):
     assert (sell["amount"], sell["fee"], sell["tax"]) == (D("10120937"), D("1422"), D("20241"))
     assert sell["tax"] != (sell["amount"] * D("0.0015")).quantize(D(1), rounding=ROUND_DOWN)
     assert D(r.metrics["final_equity"]) == D("10132894.00")
-    assert any("미확인" in w for w in r.warnings)  # 2026 휴장일 초안 사용 경고
+    assert not any("미확인" in w for w in r.warnings)  # 2026 휴장일은 KRX 발표로 확인됨(M3 후속)
 
 
 def test_one_way_cost_equals_config_not_doubled(costs):

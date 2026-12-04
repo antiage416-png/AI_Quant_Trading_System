@@ -92,15 +92,15 @@ def test_missing_signal_stops(costs):
 
 
 def test_unregistered_calendar_year_stops(costs):
-    days = ["2024-12-30"]
-    with pytest.raises(ValueError, match="2024"):
+    days = ["2020-12-30"]
+    with pytest.raises(ValueError, match="2020"):
         run_backtest(
             sig({"005930.KS": [1]}, days),
             panel_from_rows(flat(days=days)),
             None,
             costs,
-            "2024-12-30",
-            "2024-12-30",
+            "2020-12-30",
+            "2020-12-30",
             params=FULL,
         )
 

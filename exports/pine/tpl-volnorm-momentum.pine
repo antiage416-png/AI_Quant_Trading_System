@@ -1,0 +1,16 @@
+//@version=6
+indicator("변동성 정규화 모멘텀", overlay=false)
+// qts formula DSL 에서 자동 생성 (Pine Script v6).
+// 근사한 부분: rank() 는 ta.percentrank/100(<= 기준), vwap(n) 은 hlc3·거래량의 n봉 롤링 가중평균,
+//            ema/macd 는 Pine 이 첫 값을 SMA 로 시작해 앞부분 워밍업 구간 값이 조금 다를 수 있습니다.
+// spec tpl-volnorm-momentum v0 (draft) checksum=1ad54aaeb650ad32
+ind = math.min(math.max((((close) / (close)[20] - 1) / (ta.stdev(((close) / (close)[1] - 1), 20, false) * math.sqrt(20))), (-3)), 3)
+plot(ind, title="indicator", color=color.blue)
+buy_signal  = (math.min(math.max((((close) / (close)[20] - 1) / (ta.stdev(((close) / (close)[1] - 1), 20, false) * math.sqrt(20))), (-3)), 3) > 1)
+plotshape(buy_signal, title="buy", style=shape.triangleup, location=location.bottom, color=color.green)
+sell_signal = (((close) / (close)[20] - 1) < 0)
+plotshape(sell_signal, title="sell", style=shape.triangledown, location=location.top, color=color.red)
+// 상태 신호: 진입 조건이면 보유 시작, 청산 조건이면 해제. 둘 다 참이면 청산 우선(qts 규칙).
+var int state = 0
+state := sell_signal ? 0 : buy_signal ? 1 : state
+plot(state, title="state", color=color.orange, display=display.data_window)

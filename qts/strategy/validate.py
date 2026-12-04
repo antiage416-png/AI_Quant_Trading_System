@@ -15,7 +15,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from ..backtest.costs import CostSettings, load_costs
-from ..backtest.data import load_inputs
+from ..backtest.data import load_inputs, warmup_days_for
 from ..backtest.engine import ENGINE_VERSION, BacktestParams, BacktestResult, run_backtest
 from ..backtest.runs import save_run
 from .signal import build_spec_signals
@@ -100,7 +100,11 @@ def validate_spec(
 ) -> ValidationReport:
     """스펙 백테스트 → 판정 → (합격 + save_spec) approved 저장. inputs=(panel, calendar, notes) 로 데이터 주입 가능."""
     costs = costs or load_costs(settings.costs_path)
-    panel, calendar, notes = inputs if inputs is not None else load_inputs(settings, spec.universe, start, end)
+    if inputs is None:
+        warm = warmup_days_for(spec.lookback_bars())
+        inputs = load_inputs(settings, spec.universe, start, end, warmup_days=warm)
+        inputs = (inputs[0], inputs[1], [*inputs[2], f"워밍업 {warm}일(스펙 lookback {spec.lookback_bars()}봉)"])
+    panel, calendar, notes = inputs
     panel = panel.select(spec.universe)
     state, score = build_spec_signals(panel, spec, strict=True)
     spec_dict = spec.to_dict()

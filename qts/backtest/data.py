@@ -34,10 +34,17 @@ def _period_for(start: date) -> str:
     return "10y"
 
 
-def load_inputs(settings, symbols: list[str], start, end) -> tuple[PricePanel, KrxCalendar, list[str]]:
-    """(패널, 달력, 메모). 패널은 워밍업 구간 ~ end 까지."""
+def warmup_days_for(bars: int) -> int:
+    """필요 봉 수 → 시작일 이전 달력일(거래일 ≈ 달력일 × 0.68, 연휴 여유 30일). 최소 WARMUP_CALENDAR_DAYS."""
+    return max(WARMUP_CALENDAR_DAYS, int(bars * 1.5) + 30)
+
+
+def load_inputs(
+    settings, symbols: list[str], start, end, *, warmup_days: int | None = None
+) -> tuple[PricePanel, KrxCalendar, list[str]]:
+    """(패널, 달력, 메모). 패널은 워밍업 구간 ~ end 까지. warmup_days 는 스펙 lookback 에 맞춰 늘릴 수 있다(M2)."""
     s, e = to_date(start), to_date(end)
-    warm = s - timedelta(days=WARMUP_CALENDAR_DAYS)
+    warm = s - timedelta(days=warmup_days or WARMUP_CALENDAR_DAYS)
     if settings.market_data_source == "mock":
         cal = weekday_calendar(warm.year, e.year)
         days = cal.trading_days(warm, e)

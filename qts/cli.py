@@ -215,7 +215,7 @@ def cmd_backtest(args) -> int:
     import time
 
     from .backtest.costs import load_costs
-    from .backtest.data import load_inputs, signals_for
+    from .backtest.data import load_inputs, signals_for, warmup_days_for
     from .backtest.engine import BacktestParams, DataMissingError
     from .backtest.engine import run_backtest as run_v2
     from .backtest.runs import save_run
@@ -241,7 +241,8 @@ def cmd_backtest(args) -> int:
     params = BacktestParams.from_settings(s, spec)
     started = time.perf_counter()
     try:
-        panel, calendar, notes = load_inputs(s, symbols, args.start, args.end)
+        warm = warmup_days_for(dsl_spec.lookback_bars()) if dsl_spec is not None else None
+        panel, calendar, notes = load_inputs(s, symbols, args.start, args.end, warmup_days=warm)
         t_data = time.perf_counter()
         if dsl_spec is not None:
             state, score = build_spec_signals(panel, dsl_spec, strict=s.spec_universe_strict)

@@ -24,6 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from ..config import BASE_DIR
 from ..data.universe import STOCK_MAP
 from ..features.formula import FormulaError, validate_definition
+from ..features.formula.core import lookback_bars
 
 SPEC_ROOT = BASE_DIR / "strategies"
 DRAFT_DIRNAME = "drafts"
@@ -164,6 +165,13 @@ class StrategySpec(_Strict):
     def to_dict(self) -> dict:
         """엔진·runs 저장용 dict. 엔진이 읽는 strategy_id 키를 덧붙인다."""
         return {"strategy_id": self.id, **self.model_dump(mode="json", exclude_none=False)}
+
+    def lookback_bars(self) -> int:
+        """신호 계산에 필요한 과거 봉 수의 상한(중첩 함수는 기간을 더함). 워밍업 길이를 정하는 데 쓴다."""
+        return max(
+            (lookback_bars(e, self.params) for e in (self.entry, self.exit, self.indicator) if e),
+            default=0,
+        )
 
     def label(self) -> str:
         return f"{self.id} v{self.version} ({self.status})"

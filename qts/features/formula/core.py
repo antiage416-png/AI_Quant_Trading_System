@@ -614,6 +614,61 @@ def _check_periods(label: str, expr: str, params: dict[str, float]) -> None:
                     raise FormulaError(f"{label}: {exc}") from None
 
 
+# 기간 인자를 생략했을 때 함수가 쓰는 기본 lookback(make_functions 기본값). macd 는 slow + signal.
+_DEFAULT_LOOKBACK = {
+    "rsi": 14,
+    "macd": 35,
+    "macd_signal": 35,
+    "macd_hist": 35,
+    "bb_upper": 20,
+    "bb_mid": 20,
+    "bb_lower": 20,
+    "atr": 14,
+    "shift": 1,
+    "change": 1,
+    "pct_change": 1,
+    "zscore": 20,
+    "normalize": 20,
+    "rank": 20,
+    "vwap": 20,
+    "crossover": 1,
+    "crossunder": 1,
+}
+
+
+def lookback_bars(expr: str, params: dict | None = None) -> int:
+    """산식이 참조하는 과거 봉 수의 상한. 중첩 호출은 안쪽 lookback 을 더한다(sma(shift(x,1),20) → 21).
+
+    기간이 시리즈 식이라 정적으로 알 수 없으면 상한 MAX_PERIOD 로 본다. ema/rsi 류의 지수 평활은 이론상 전체
+    이력에 의존하므로 기간 × 3 을 쓴다(워밍업 결과 차이 < 5% 수준).
+    """
+    p = {k: float(v) for k, v in (params or {}).items()}
+
+    def walk(node) -> int:
+        if isinstance(node, ast.Expression):
+            return walk(node.body)
+        children = [c for c in ast.iter_child_nodes(node) if not isinstance(c, (ast.Load, ast.operator, ast.cmpop))]
+        inner = max((walk(c) for c in children), default=0)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            name = node.func.id
+            own = 0
+            for pos, arg_name in PERIOD_ARGS.get(name, ()):
+                arg = period_arg(node, pos, arg_name)
+                if arg is None:
+                    continue
+                v = _static_value(arg, p)
+                own = max(own, MAX_PERIOD if v is None else int(v))
+            if name.startswith("macd"):
+                own = max(own, 35) if own == 0 else own + 9
+            own = own or _DEFAULT_LOOKBACK.get(name, 0)
+            if name in ("ema", "rsi", "atr", "macd", "macd_signal", "macd_hist"):
+                own *= 3
+            return inner + own
+        return inner
+
+    return walk(parse_expr(expr, p))
+
+
 def frame_from_panel(panel, symbol: str) -> pd.DataFrame:
     """PricePanel 의 한 종목 → OHLCV 표. 종가가 없는 날(상장 전 등)은 뺀다(추정 채움 없음)."""
     df = pd.DataFrame({f: getattr(panel, f)[symbol] for f in SERIES_VARS})

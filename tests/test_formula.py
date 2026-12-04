@@ -243,3 +243,14 @@ def test_state_signal_exit_priority():
     entry = pd.Series([True, True, False, True, False])
     exit_ = pd.Series([False, True, False, False, True])
     assert list(state_series(entry, exit_)) == [1, 0, 0, 1, 0]
+
+
+def test_lookback_bars():
+    from qts.features.formula.core import lookback_bars
+
+    assert lookback_bars("close > 0") == 0
+    assert lookback_bars("sma(close, 20)") == 20
+    assert lookback_bars("highest(shift(close, 1), n)", {"n": 20}) == 21  # 중첩은 더한다
+    assert lookback_bars("rsi(close, 14) < 35 and close > sma(close, 200)") == 200
+    assert lookback_bars("rsi(close)") == 42  # 지수 평활은 기간 × 3
+    assert lookback_bars("shift(close, sma(close, 2))") >= 500  # 정적으로 모르면 상한

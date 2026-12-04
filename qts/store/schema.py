@@ -101,6 +101,25 @@ MIGRATIONS: list[tuple[int, str]] = [
         CREATE INDEX ix_events_user ON events (user_id, id);
         """,
     ),
+    (
+        2,
+        # M4 주문 계층(PRD F-O1~F-O7, §4.9). live 주문은 상태 기계 대문자 상태(PENDING…)를 쓰고,
+        # paper 가상 장부 행은 기존 소문자(filled/skipped)를 그대로 둔다(queries.py 가 읽을 때 맞춘다).
+        """
+        ALTER TABLE orders ADD COLUMN environment TEXT NOT NULL DEFAULT 'paper';
+        ALTER TABLE orders ADD COLUMN org_no TEXT;
+        ALTER TABLE orders ADD COLUMN ref_price REAL;
+        ALTER TABLE orders ADD COLUMN signal_price REAL;
+        ALTER TABLE orders ADD COLUMN message TEXT NOT NULL DEFAULT '';
+        ALTER TABLE orders ADD COLUMN reject_code TEXT;
+        ALTER TABLE orders ADD COLUMN holdings_before INTEGER;
+        ALTER TABLE orders ADD COLUMN submitted_at TEXT;
+        ALTER TABLE orders ADD COLUMN broker_time TEXT;
+        ALTER TABLE orders ADD COLUMN last_checked_at TEXT;
+        ALTER TABLE orders ADD COLUMN lookup TEXT;
+        CREATE INDEX ix_orders_status ON orders (user_id, environment, status);
+        """,
+    ),
 ]
 
 LATEST_VERSION = MIGRATIONS[-1][0]

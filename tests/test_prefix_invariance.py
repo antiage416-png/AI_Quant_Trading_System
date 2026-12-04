@@ -9,8 +9,13 @@ from __future__ import annotations
 import pandas as pd
 import pytest
 
+from qts import strategy
+from qts.calendar import KrxCalendar
 from qts.data.market_data import mock_candles
+from qts.data.panel import mock_panel
 from qts.features import indicators
+from qts.strategy import aggressive
+from qts.strategy.signals import build_signals, symbol_signals
 from qts.validation.prefix import find_changed_prefixes
 
 
@@ -57,13 +62,48 @@ def sma_with_future(closes: list[float]) -> list[float | None]:
     return [(v + closes[i + 1]) / 2 if v is not None and i + 1 < len(closes) else v for i, v in enumerate(out)]
 
 
-# ── 등록부 ──────────────────────────────────────────────────────────────
+def _panel_close() -> pd.DataFrame:
+    days = KrxCalendar({}, [2025]).trading_days("2025-01-01", "2025-07-31")
+    return mock_panel(["005930.KS", "000660.KS", "058470.KQ"], days).close
+
+
+def _generate_signal_series(closes: list[float]) -> list:
+    """generate_signal(at=t) 을 모든 시점에 적용한 (점수, action) 열."""
+    rsi = indicators.calc_rsi(closes)
+    ma5, ma20, ma60 = (indicators.calc_sma(closes, w) for w in (5, 20, 60))
+    up, _, lo = indicators.calc_bollinger(closes)
+    out = []
+    for t in range(len(closes)):
+        if t < 19:
+            out.append(None)
+            continue
+        sig = indicators.generate_signal(closes, rsi, ma5, ma20, ma60, up, lo, at=t)
+        out.append((sig["score"], sig["action"]))
+    return out
+
+
+def _intraday_scores(closes: list[float]) -> list:
+    """공격 모드 분봉 점수(마지막 봉만 내는 함수)를 각 시점까지의 입력으로 다시 계산한 열."""
+    return [aggressive.score_intraday(closes[: t + 1], [1_000] * (t + 1))["score"] for t in range(len(closes))]
+
+
+def _spec_states(spec_id):
+    spec = strategy.load(spec_id)
+    return lambda c: symbol_signals(c, spec)
+
+
+# ── 등록부: 지표·신호 함수 전부. 새 지표·DSL 함수·피처는 여기에 추가한다 ─────────
 REGISTRY = [
     ("features.calc_sma(5)", _closes, lambda c: indicators.calc_sma(c, 5)),
     ("features.calc_sma(20)", _closes, lambda c: indicators.calc_sma(c, 20)),
     ("features.calc_sma(60)", _closes, lambda c: indicators.calc_sma(c, 60)),
     ("features.calc_rsi(14)", _closes, indicators.calc_rsi),
     ("features.calc_bollinger(20,2)", _closes, indicators.calc_bollinger),
+    ("features.generate_signal(at=t)", _closes, _generate_signal_series),
+    ("strategy.aggressive.score_intraday", lambda: _closes(60), _intraday_scores),
+    ("strategy.signals.symbol_signals(기본)", _closes, symbol_signals),
+    *[(f"strategy.signals.symbol_signals({sid})", _closes, _spec_states(sid)) for sid in strategy.available()],
+    ("strategy.signals.build_signals(패널)", _panel_close, lambda df: pd.concat(build_signals(df), axis=1)),
     ("day47.ma_cross_signals", day47_prices, ma_cross_signals),
 ]
 
@@ -88,10 +128,15 @@ def test_day47_example_has_real_signals():
     assert full["previous_signal"].iloc[21] == "golden_cross"
 
 
+def rsi_with_shift(closes: list[float]) -> list:
+    """일부러 잘못 만든 지표 — RSI 를 pandas shift(-1) 로 하루 앞당긴다."""
+    return pd.Series(indicators.calc_rsi(closes), dtype="float64").shift(-1).tolist()
+
+
 @pytest.mark.parametrize(
     "make_input,calculator",
-    [(day47_prices, ma_cross_with_future), (_closes, sma_with_future)],
-    ids=["day47.shift(-1)", "list.future_close"],
+    [(day47_prices, ma_cross_with_future), (_closes, sma_with_future), (_closes, rsi_with_shift)],
+    ids=["day47.shift(-1)", "list.future_close", "rsi.shift(-1)"],
 )
 def test_future_leak_is_detected(make_input, calculator):
     data = make_input()

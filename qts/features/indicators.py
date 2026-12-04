@@ -1,5 +1,5 @@
 # 출처: lumina-invest local-py/lumina_local/indicators.py @ 3459717
-# 변경: 위치 이동(qts/features). 계산은 그대로.
+# 변경: 위치 이동(qts/features). generate_signal 에 판정 위치(at) 인자 추가(M1, 기본값이면 원본과 동일). 계산은 그대로.
 """기술적 지표 + 규칙 기반 매매 시그널 — 네트워크·DB 없는 순수 계산.
 
 app/services/stock.py 의 _calc_rsi / _calc_sma / _calc_bollinger / _generate_signal /
@@ -52,9 +52,13 @@ def calc_bollinger(closes: list[float], period: int = 20, std_mult: float = 2.0)
     return upper, mid, lower
 
 
-def generate_signal(closes, rsi, ma5, ma20, ma60, bb_upper, bb_lower) -> dict:
-    """규칙 기반 매매 시그널. score + = 매수, - = 매도."""
-    n = len(closes) - 1
+def generate_signal(closes, rsi, ma5, ma20, ma60, bb_upper, bb_lower, at: int | None = None) -> dict:
+    """규칙 기반 매매 시그널. score + = 매수, - = 매도.
+
+    at: 판정할 위치(기본 마지막 봉). 전체 시계열을 한 번 계산해 두고 위치만 바꿔 부르면
+    각 시점의 결과가 그 시점까지의 데이터로 다시 계산한 값과 같다(백테스트 증분 계산용, M1).
+    """
+    n = len(closes) - 1 if at is None else int(at)
     signals: list[str] = []
     score = 0
 

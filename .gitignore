@@ -1,0 +1,7 @@
+refs/
+.env
+data/
+runs/
+models/
+.venv/
+__pycache__/

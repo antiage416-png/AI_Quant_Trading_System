@@ -1,14 +1,22 @@
 # 출처: lumina-invest local-py/lumina_local/cli.py @ 3459717
 # 변경: import 경로 변경, SQLite 저장소 사용, --broker / migrate-state 추가, backtest 를 엔진 v2 로 교체(M1).
+#       M2: cycle/loop/signals 를 분해 사이클(qts.engine.cycle)로, strategy/validate 명령, --signal-mode,
+#       공격 모드 옵션은 도움말에서 숨김.
 """qts CLI (`python -m qts.cli <명령>` 또는 설치 후 `qts <명령>`).
 
-qts signals                              # 지표·시그널만 본다(주문 없음)
+qts signals --strategy ma-cross-basic    # 판단만 본다(주문 없음)
 qts cycle --dry-run                      # 한 사이클 판단 + 체결 시뮬(장부 변경 없음)
 qts cycle --mode paper --broker mock     # 한 사이클 실행(내부 가상 장부 체결)
+qts cycle --signal-mode custom           # 점수 임계값 + MA20 추세 필터
 qts loop --market-hours                  # 주기 루프(장 시간에만)
 qts status                               # 계좌·보유·위험관리 상태(SQLite)
 qts orders --limit 20                    # 최근 주문
-qts backtest 005930.KS                   # 단일 종목 백테스트(구 엔진, M1에서 교체)
+qts backtest --spec ma-cross-basic --start 2025-01-02 --end 2025-12-30
+qts strategy list                        # drafts·approved 스펙 목록
+qts strategy validate ma-cross-basic --start 2023-01-02 --end 2025-12-30   # 합격 시 approved 저장
+qts validate ma-cross-basic ...          # 위와 같음(PRD F-C5 이름)
+qts strategy pine --all                  # Pine Script v6 내보내기(exports/pine/)
+qts strategy retire ma-cross-basic 1
 qts kill "사유" / resume                  # 비상 정지 / 해제
 qts reset                                # 장부 초기화
 qts migrate-state data/state.json        # 구 local-py state.json → SQLite 일회성 이전
@@ -25,9 +33,10 @@ from pathlib import Path
 
 from . import strategy
 from .broker import build_market_client
-from .config import Settings
+from .config import BASE_DIR, Settings
 from .data.market_data import MarketData, is_krx_market_open
 from .data.universe import QUANT_STOCKS, STOCK_MAP
+from .engine import cycle as cycle_mod
 from .engine.auto_trade import AutoTrader, summarize
 from .risk import risk_guard
 from .store import Store, StoreError, migrate_state_file
@@ -36,7 +45,7 @@ from .store import Store, StoreError, migrate_state_file
 def _settings_from_args(args: argparse.Namespace) -> Settings:
     s = Settings.from_env()
     overrides: dict = {}
-    for name in ("mode", "broker", "market_data_source", "strategy_id", "symbol_source", "user_id"):
+    for name in ("mode", "broker", "market_data_source", "strategy_id", "symbol_source", "user_id", "signal_mode"):
         value = getattr(args, name, None)
         if value:
             overrides[name] = value
@@ -58,51 +67,49 @@ def _settings_from_args(args: argparse.Namespace) -> Settings:
     return replace(s, **overrides).clamped() if overrides else s.clamped()
 
 
-def _trader(args: argparse.Namespace) -> AutoTrader:
+def _runner(args: argparse.Namespace):
+    """분해 사이클(기본). 공격 모드(숨김 옵션)만 M0 AutoTrader 로 돈다(PRD D9: 1차 제외, 코드 보존)."""
     s = _settings_from_args(args)
     s.data_dir.mkdir(parents=True, exist_ok=True)
-    return AutoTrader(s)
+    if s.aggressive:
+        logging.getLogger(__name__).warning("공격 모드는 1차 범위 밖입니다(PRD D9) — M0 사이클로 실행합니다.")
+        return AutoTrader(s)
+    return cycle_mod.Cycle(s)
 
 
 # ── 명령 ────────────────────────────────────────────────────────────────
 def cmd_signals(args) -> int:
-    trader = _trader(args)
-    cycle_log: dict = {"signals": []}
-    indicator_map, price_map = trader.collect_indicators(cycle_log)
-    spec = strategy.load(trader.settings.strategy_id) if trader.settings.strategy_id else None
-    targets = set(trader.pick_symbols(indicator_map))
-    rows = []
-    for stock in QUANT_STOCKS:
-        symbol = stock["symbol"]
-        ind = indicator_map.get(symbol) or {}
-        sig = dict(ind.get("signal") or {})
-        if spec and sig:
-            sig = strategy.apply_to_signal(sig, spec, None, ind)
-        rows.append(
-            (
-                int(sig.get("score", 0) or 0),
-                symbol,
-                stock["name"],
-                price_map.get(symbol),
-                sig.get("action", "판단 불가"),
-                ", ".join(str(r) for r in (sig.get("reasons") or [])[:3]),
-            )
-        )
-    rows.sort(key=lambda r: r[0], reverse=True)
+    s = _settings_from_args(args)
+    if s.aggressive:
+        print("공격 모드 시그널 보기는 지원하지 않습니다(PRD D9).", file=sys.stderr)
+        return 2
+    runner = cycle_mod.Cycle(s)
+    ctx = cycle_mod.CycleContext(runner.settings, runner.store, runner.market, None, True, runner.signal_mode)
+    st = cycle_mod.load_state(ctx)
+    snap = cycle_mod.collect_data(ctx)
+    cand = cycle_mod.build_candidates(ctx, st, snap)
+    scores = cycle_mod.score(ctx, st, snap, cand)
+    log = cand.strategy_log
     print(
-        f"시세={trader.settings.market_data_source} 전략={trader.settings.strategy_id or '기본 지표'} "
-        f"공격모드={trader.settings.aggressive} / 대상종목={len(targets)}개"
+        f"시세={s.market_data_source} signal_mode={runner.signal_mode} "
+        f"전략={log.get('id') or '-'} v{log.get('version')} 적용={log.get('applied')} / 판단 종목={len(scores.items)}개"
     )
-    print(f"{'대상':<4}{'점수':>5} {'종목':<22}{'현재가':>12} {'판단':<8} 근거")
-    for score, symbol, name, price, action, reasons in rows:
-        mark = " * " if symbol in targets else "   "
-        price_text = f"{price:,.0f}" if price else "-"
-        print(f"{mark:<4}{score:>5} {symbol} {name:<10}{price_text:>12} {action:<8} {reasons[:70]}")
+    if log.get("error"):
+        print(f"  ! {log['error']}")
+    if cand.note:
+        print(f"  ! {cand.note}")
+    print(f"{'점수':>9} {'종목':<22}{'현재가':>12} {'판단':<8} 근거")
+    items = sorted(scores.items, key=lambda i: (i.score is None, -(i.score or 0)))
+    for i in items:
+        sc = "-" if i.score is None else f"{i.score:+.3f}" if isinstance(i.score, float) else f"{i.score:+d}"
+        print(f"{sc:>9} {i.symbol} {i.name:<10}{i.price:>12,.0f} {i.action:<8} {' | '.join(i.reasons)[:80]}")
+    for e in snap.errors:
+        print(f"{'-':>9} {e['symbol']} {e['name']:<10}{'-':>12} 판단 불가  {e['error'][:60]}")
     return 0
 
 
 def cmd_cycle(args) -> int:
-    trader = _trader(args)
+    trader = _runner(args)
     cycle = trader.run_cycle(dry_run=args.dry_run)
     if args.json:
         print(json.dumps(cycle, ensure_ascii=False, indent=2))
@@ -114,7 +121,7 @@ def cmd_cycle(args) -> int:
 
 
 def cmd_loop(args) -> int:
-    trader = _trader(args)
+    trader = _runner(args)
     trader.run_loop(max_cycles=args.max_cycles, dry_run=args.dry_run, market_hours_only=args.market_hours)
     return 0
 
@@ -212,29 +219,42 @@ def cmd_backtest(args) -> int:
     from .backtest.engine import BacktestParams, DataMissingError
     from .backtest.engine import run_backtest as run_v2
     from .backtest.runs import save_run
+    from .strategy.signal import build_spec_signals
+    from .strategy.spec import SpecError, resolve
 
     s = _settings_from_args(args)
-    spec = strategy.load(s.strategy_id) if s.strategy_id else None
-    if s.strategy_id and spec is None:
-        print(
-            f"전략 스펙을 찾을 수 없습니다: {s.strategy_id} (사용 가능: {', '.join(strategy.available())})",
-            file=sys.stderr,
-        )
-        return 2
-    symbols = _spec_symbols(spec, args.symbols)
+    spec, dsl_spec = None, None
+    if s.strategy_id:
+        try:
+            dsl_spec = resolve(s.strategy_id)
+        except SpecError as exc:
+            spec = strategy.load(s.strategy_id)  # (구) local-py 스펙
+            if spec is None:
+                print(f"전략 스펙을 찾을 수 없습니다: {exc}", file=sys.stderr)
+                return 2
+    if dsl_spec is not None:
+        spec = dsl_spec.to_dict()
+        symbols = [x for x in dsl_spec.universe if not args.symbols or x in args.symbols]
+    else:
+        symbols = _spec_symbols(spec, args.symbols)
     costs = load_costs(s.costs_path)
     params = BacktestParams.from_settings(s, spec)
     started = time.perf_counter()
     try:
         panel, calendar, notes = load_inputs(s, symbols, args.start, args.end)
         t_data = time.perf_counter()
-        state, score = signals_for(panel, spec)
+        if dsl_spec is not None:
+            state, score = build_spec_signals(panel, dsl_spec, strict=s.spec_universe_strict)
+        else:
+            state, score = signals_for(panel, spec)
         t_signal = time.perf_counter()
         result = run_v2(state, panel, spec, costs, args.start, args.end, params=params, calendar=calendar, scores=score)
     except (DataMissingError, ValueError) as exc:
         print(f"백테스트 중단: {exc}", file=sys.stderr)
         return 1
     t_engine = time.perf_counter()
+    if dsl_spec is not None:
+        notes = [*notes, f"스펙 {dsl_spec.label()} checksum={dsl_spec.compute_checksum()}"]
     result.warnings[:0] = notes
     out = None
     if not args.no_save:
@@ -330,8 +350,185 @@ def cmd_migrate_state(args) -> int:
 def cmd_config(args) -> int:
     s = _settings_from_args(args)
     print(json.dumps(s.to_dict(), ensure_ascii=False, indent=2))
-    print(f"\n사용 가능한 전략: {', '.join(strategy.available()) or '없음'}")
+    from .strategy.spec import list_specs
+
+    rows = list_specs()
+    print(f"\n전략 스펙: {', '.join(sorted({r['id'] for r in rows})) or '없음'}")
+    print(f"(구) local-py 스펙: {', '.join(strategy.available()) or '없음'}")
     return 0
+
+
+# ── 전략 스펙 (M2) ───────────────────────────────────────────────────────
+PINE_DIR = BASE_DIR / "exports" / "pine"
+
+
+def _resolve_spec(ref: str):
+    from .strategy.spec import SpecError, resolve
+
+    try:
+        return resolve(ref)
+    except SpecError as exc:
+        print(f"스펙 오류: {exc}", file=sys.stderr)
+        return None
+
+
+def cmd_strategy_list(args) -> int:
+    from .strategy.spec import SpecError, list_specs
+
+    try:
+        rows = list_specs()
+    except SpecError as exc:
+        print(f"스펙 오류: {exc}", file=sys.stderr)
+        return 1
+    print(f"{'id':<24}{'버전':>5}  {'상태':<9}경로")
+    for r in rows:
+        v = "-" if r["version"] is None else f"v{r['version']}"
+        print(f"{r['id']:<24}{v:>5}  {r['status']:<9}{Path(r['path']).relative_to(BASE_DIR)}")
+    legacy = strategy.available()
+    if legacy:
+        print(f"\n(구) local-py 스펙 strategies/legacy/: {', '.join(legacy)} — M0 대조용")
+    return 0
+
+
+def cmd_strategy_show(args) -> int:
+    spec = _resolve_spec(args.spec)
+    if spec is None:
+        return 2
+    print(json.dumps(spec.model_dump(mode="json"), ensure_ascii=False, indent=2))
+    print(f"\n계산 checksum={spec.compute_checksum()}")
+    return 0
+
+
+def cmd_strategy_validate(args) -> int:
+    from .backtest.engine import DataMissingError
+    from .strategy.spec import SpecError
+    from .strategy.validate import validate_spec
+
+    s = _settings_from_args(args)
+    spec = _resolve_spec(args.spec)
+    if spec is None:
+        return 2
+    try:
+        rep = validate_spec(
+            spec,
+            s,
+            args.start,
+            args.end,
+            runs_root=Path(args.runs_dir) if args.runs_dir else None,
+            save_run_files=not args.no_save,
+            save_spec=not args.dry_run,
+        )
+    except (DataMissingError, SpecError, ValueError) as exc:
+        print(f"검증 중단: {exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        out = {
+            "spec": spec.id,
+            "checksum": spec.compute_checksum(),
+            "verdict": rep.verdict.to_dict(),
+            "run_dir": str(rep.run_dir) if rep.run_dir else None,
+            "saved": str(rep.saved_path) if rep.saved_path else None,
+            "warnings": rep.result.warnings,
+        }
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+        return 0 if rep.verdict.passed else 3
+    m = rep.result.metrics
+    print(
+        f"[{spec.label()}] {rep.result.start} ~ {rep.result.end} {len(rep.result.symbols)}종목 / "
+        f"시세={s.market_data_source} / checksum={spec.compute_checksum()}"
+    )
+    for w in rep.result.warnings:
+        print(f"  ! {w}")
+    print(f"{'기준':<20}{'값':>16}{'기준값':>16}  판정")
+    for c in rep.verdict.checks:
+        print(f"{c['name']:<20}{_fmt(c['value']):>16}{_fmt(c['threshold']):>16}  {'통과' if c['ok'] else '불합격'}")
+    eq = m["equity"]
+    print(
+        f"최종자산 {float(m['final_equity']):,.0f} / CAGR {_pct(eq['cagr'])} / MDD {_pct(eq['mdd'])} / "
+        f"거래 {m['trades']['trades']}회 / B&H {float(m['baseline_buy_and_hold']['final_equity']):,.0f}"
+    )
+    print(f"판정: {'합격' if rep.verdict.passed else '불합격'}")
+    if rep.run_dir:
+        print(f"백테스트 기록: {rep.run_dir}")
+    if rep.saved_path:
+        print(
+            f"approved 저장: {rep.saved_path.relative_to(BASE_DIR) if rep.saved_path.is_relative_to(BASE_DIR) else rep.saved_path}"
+        )
+    elif rep.verdict.passed and args.dry_run:
+        print("--dry-run: approved 버전을 저장하지 않았습니다.")
+    return 0 if rep.verdict.passed else 3
+
+
+def _fmt(v) -> str:
+    if v is None:
+        return "-"
+    if isinstance(v, bool):
+        return str(v)
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return str(v)
+    return f"{f:,.0f}" if abs(f) >= 1000 else f"{f:g}"
+
+
+def cmd_strategy_pine(args) -> int:
+    from .features.formula import FormulaError, to_pine
+    from .strategy.spec import list_specs, load_spec
+
+    if args.all:
+        specs = [load_spec(r["path"]) for r in list_specs() if r["status"] == "draft"]
+    elif args.spec:
+        spec = _resolve_spec(args.spec)
+        if spec is None:
+            return 2
+        specs = [spec]
+    else:
+        print("스펙 이름을 주거나 --all 을 쓰세요.", file=sys.stderr)
+        return 2
+    out_dir = Path(args.out_dir) if args.out_dir else PINE_DIR
+    out_dir.mkdir(parents=True, exist_ok=True)
+    rc = 0
+    for spec in specs:
+        try:
+            code = to_pine(
+                spec.name or spec.id,
+                spec.indicator,
+                spec.entry,
+                spec.exit,
+                spec.params,
+                header=[f"spec {spec.label()} checksum={spec.compute_checksum()}"],
+            )
+        except FormulaError as exc:
+            print(f"{spec.id}: Pine 변환 불가 — {exc}", file=sys.stderr)
+            rc = 1
+            continue
+        path = out_dir / f"{spec.id}.pine"
+        path.write_text(code, encoding="utf-8")
+        print(f"{path.relative_to(BASE_DIR) if path.is_relative_to(BASE_DIR) else path}")
+    return rc
+
+
+def cmd_strategy_retire(args) -> int:
+    from .strategy.spec import SpecError, retire
+
+    try:
+        path = retire(args.id, args.version)
+    except SpecError as exc:
+        print(f"스펙 오류: {exc}", file=sys.stderr)
+        return 1
+    print(f"retired: {path.relative_to(BASE_DIR) if path.is_relative_to(BASE_DIR) else path}")
+    return 0
+
+
+def _add_validate_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("spec", help="스펙 id(drafts/<id>.json 또는 최신 approved), id@v3, 또는 JSON 경로")
+    p.add_argument("--start", required=True, help="시작일 YYYY-MM-DD")
+    p.add_argument("--end", required=True, help="종료일 YYYY-MM-DD")
+    p.add_argument("--dry-run", action="store_true", help="합격해도 approved 버전을 저장하지 않는다")
+    p.add_argument("--no-save", action="store_true", help="runs/ 에 백테스트 기록을 남기지 않는다")
+    p.add_argument("--runs-dir", help="백테스트 기록 위치(기본: 레포 루트 runs/)")
+    p.add_argument("--json", action="store_true", help="판정 결과를 JSON 으로 출력")
+    p.set_defaults(func=cmd_strategy_validate)
 
 
 # ── 파서 ────────────────────────────────────────────────────────────────
@@ -346,14 +543,21 @@ def build_parser() -> argparse.ArgumentParser:
         help="live 주문 브로커: mock=로그만, kis=KIS 모의(실전 차단), auto=키 있으면 kis",
     )
     common.add_argument("--source", dest="market_data_source", choices=["yahoo", "kis", "mock"], help="시세 소스")
-    common.add_argument("--strategy", dest="strategy_id", help="strategies/<id>.json")
+    common.add_argument("--strategy", dest="strategy_id", help="전략 스펙 id (strategies/<id>/v<n>.json 최신 approved)")
+    common.add_argument(
+        "--signal-mode",
+        dest="signal_mode",
+        choices=["spec", "custom"],
+        help="spec=approved 스펙(기본) / custom=점수+MA20",
+    )
     common.add_argument("--symbols", nargs="+", help="대상 종목 직접 지정(manual)")
     common.add_argument("--top-n", dest="ai_top_n", type=int, help="점수 상위 N종목")
     common.add_argument("--budget", dest="per_trade_budget", type=float, help="1회 매수 예산(원)")
     common.add_argument("--buy-ratio", dest="buy_ratio", type=float)
     common.add_argument("--sell-ratio", dest="sell_ratio", type=float)
-    common.add_argument("--aggressive", action="store_true", help="분봉 공격 모드")
-    common.add_argument("--no-aggressive", action="store_true")
+    # 공격 모드: PRD D9·F-C1 1차 제외. 코드는 남기되 도움말에서 숨긴다.
+    common.add_argument("--aggressive", action="store_true", help=argparse.SUPPRESS)
+    common.add_argument("--no-aggressive", action="store_true", help=argparse.SUPPRESS)
     common.add_argument("--user", dest="user_id", help="상태 파일 안의 계정 키")
 
     sub = parser.add_subparsers(dest="command", required=True)
@@ -381,12 +585,38 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_orders)
 
     p = sub.add_parser("backtest", parents=[common], help="포트폴리오 백테스트(엔진 v2, 다음 거래일 시가 체결)")
-    p.add_argument("--spec", dest="strategy_id", help="strategies/<id>.json (미지정 시 기본 지표 점수)")
+    p.add_argument(
+        "--spec",
+        dest="strategy_id",
+        help="스펙 id·id@v·JSON 경로, 없으면 strategies/legacy/<id>.json (미지정: 기본 지표 점수)",
+    )
     p.add_argument("--start", required=True, help="시작일 YYYY-MM-DD")
     p.add_argument("--end", required=True, help="종료일 YYYY-MM-DD")
     p.add_argument("--no-save", action="store_true", help="runs/ 에 저장하지 않는다")
     p.add_argument("--runs-dir", help="결과 저장 위치(기본: 레포 루트 runs/)")
     p.set_defaults(func=cmd_backtest)
+
+    p = sub.add_parser("strategy", help="전략 스펙: list / show / validate / pine / retire")
+    ssub = p.add_subparsers(dest="strategy_command", required=True)
+    sp = ssub.add_parser("list", parents=[common], help="drafts·approved 스펙 목록")
+    sp.set_defaults(func=cmd_strategy_list)
+    sp = ssub.add_parser("show", parents=[common], help="스펙 내용")
+    sp.add_argument("spec")
+    sp.set_defaults(func=cmd_strategy_show)
+    sp = ssub.add_parser("validate", parents=[common], help="백테스트 → 합격 판정 → 합격 시 approved 저장")
+    _add_validate_args(sp)
+    sp = ssub.add_parser("pine", parents=[common], help="Pine Script v6 내보내기(기본 exports/pine/)")
+    sp.add_argument("spec", nargs="?")
+    sp.add_argument("--all", action="store_true", help="drafts 전체")
+    sp.add_argument("--out-dir", help="출력 폴더")
+    sp.set_defaults(func=cmd_strategy_pine)
+    sp = ssub.add_parser("retire", parents=[common], help="approved 버전을 retired 로")
+    sp.add_argument("id")
+    sp.add_argument("version", type=int)
+    sp.set_defaults(func=cmd_strategy_retire)
+
+    p = sub.add_parser("validate", parents=[common], help="= strategy validate")
+    _add_validate_args(p)
 
     p = sub.add_parser("kill", parents=[common], help="비상 정지")
     p.add_argument("reason", nargs="?", default="수동 정지")

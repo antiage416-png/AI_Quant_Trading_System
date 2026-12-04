@@ -23,8 +23,18 @@ def data_dir(tmp_path, monkeypatch):
     return tmp_path
 
 
-def test_cycle_paper_mock_writes_sqlite(data_dir, capsys):
-    assert main(["cycle", "--mode", "paper", "--broker", "mock"]) == 0
+def test_cycle_default_spec_mode_without_spec_does_not_buy(data_dir, capsys):
+    """M2: signal_mode 기본 spec — approved 스펙이 없으면 기본 규칙으로 '대신' 사지 않는다(PRD F-S3)."""
+    assert main(["cycle", "--mode", "paper", "--broker", "mock", "--json"]) == 0
+    store = Store(data_dir / "qts.db", "local", 10_000_000)
+    assert store.conn.execute("SELECT COUNT(*) FROM orders").fetchone()[0] == 0
+    assert "approved" in store.last_cycle()["note"]
+    store.close()
+
+
+def test_cycle_paper_mock_writes_sqlite(data_dir, capsys, monkeypatch):
+    monkeypatch.setenv("QUANT_CUSTOM_TREND_FILTER", "false")  # M0 기본 지표 점수 판단과 같게
+    assert main(["cycle", "--mode", "paper", "--broker", "mock", "--signal-mode", "custom"]) == 0
     store = Store(data_dir / "qts.db", "local", 10_000_000)
     cycles = store.conn.execute("SELECT cycle_id FROM cycles").fetchall()
     assert len(cycles) == 1
@@ -39,8 +49,9 @@ def test_cycle_paper_mock_writes_sqlite(data_dir, capsys):
     assert "qts.db" in out and "[보유" in out and "현금" in out
 
 
-def test_orders_command(data_dir, capsys):
-    main(["cycle", "--mode", "paper", "--broker", "mock"])
+def test_orders_command(data_dir, capsys, monkeypatch):
+    monkeypatch.setenv("QUANT_CUSTOM_TREND_FILTER", "false")
+    main(["cycle", "--mode", "paper", "--broker", "mock", "--signal-mode", "custom"])
     capsys.readouterr()
     assert main(["orders", "--limit", "5"]) == 0
     assert "filled" in capsys.readouterr().out

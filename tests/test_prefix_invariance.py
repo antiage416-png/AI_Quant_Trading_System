@@ -1,0 +1,104 @@
+"""접두사 불변 테스트 (PRD F-V1) — 연습 레포 day47 check_prefix 를 등록부 형태로 옮겼다.
+
+새 지표·DSL 함수·ML 피처를 추가하면 아래 REGISTRY 에 (이름, 입력 만드는 함수, 계산 함수) 를 등록한다.
+일부러 미래 값을 쓰는 함수(shift(-1))가 실제로 잡히는지도 함께 검사한다.
+"""
+
+from __future__ import annotations
+
+import pandas as pd
+import pytest
+
+from qts.data.market_data import mock_candles
+from qts.features import indicators
+from qts.validation.prefix import find_changed_prefixes
+
+
+def _closes(n: int = 120) -> list[float]:
+    return [float(c["close"]) for c in mock_candles("005930.KS", "1y", "1d")["candles"][:n]]
+
+
+# ── day47 예제(이동평균 교차 신호, pandas) ──────────────────────────────
+def day47_prices() -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "date": pd.bdate_range("2025-03-04", periods=35).strftime("%Y-%m-%d"),
+            "close": [100] * 20 + [120] * 5 + [80] * 5 + [130] * 5,
+        }
+    )
+
+
+def ma_cross_signals(prices: pd.DataFrame) -> pd.DataFrame:
+    """day47 calculate_signals: MA5/MA20 교차 신호 + 다음 날 시가 판단용 전날 신호."""
+    table = prices[["date", "close"]].copy().reset_index(drop=True)
+    table["close"] = pd.to_numeric(table["close"], errors="raise")
+    table["ma_5"] = table["close"].rolling(5, min_periods=5).mean()
+    table["ma_20"] = table["close"].rolling(20, min_periods=20).mean()
+    p5, p20 = table["ma_5"].shift(1), table["ma_20"].shift(1)
+    valid = table["ma_5"].notna() & table["ma_20"].notna() & p5.notna() & p20.notna()
+    table["close_signal"] = "none"
+    table.loc[valid & (p5 <= p20) & (table["ma_5"] > table["ma_20"]), "close_signal"] = "golden_cross"
+    table.loc[valid & (p5 >= p20) & (table["ma_5"] < table["ma_20"]), "close_signal"] = "dead_cross"
+    table["previous_signal"] = table["close_signal"].shift(1, fill_value="none")
+    return table
+
+
+def ma_cross_with_future(prices: pd.DataFrame) -> pd.DataFrame:
+    """일부러 잘못 만든 대조 함수 — 다음 행 신호를 오늘로 끌어온다."""
+    table = ma_cross_signals(prices)
+    table["close_signal"] = table["close_signal"].shift(-1, fill_value="none")
+    table["previous_signal"] = table["close_signal"].shift(1, fill_value="none")
+    return table
+
+
+def sma_with_future(closes: list[float]) -> list[float | None]:
+    """일부러 잘못 만든 리스트 지표 — 다음 종가를 섞는다."""
+    out = indicators.calc_sma(closes, 5)
+    return [(v + closes[i + 1]) / 2 if v is not None and i + 1 < len(closes) else v for i, v in enumerate(out)]
+
+
+# ── 등록부 ──────────────────────────────────────────────────────────────
+REGISTRY = [
+    ("features.calc_sma(5)", _closes, lambda c: indicators.calc_sma(c, 5)),
+    ("features.calc_sma(20)", _closes, lambda c: indicators.calc_sma(c, 20)),
+    ("features.calc_sma(60)", _closes, lambda c: indicators.calc_sma(c, 60)),
+    ("features.calc_rsi(14)", _closes, indicators.calc_rsi),
+    ("features.calc_bollinger(20,2)", _closes, indicators.calc_bollinger),
+    ("day47.ma_cross_signals", day47_prices, ma_cross_signals),
+]
+
+
+@pytest.mark.parametrize("name,make_input,calculator", REGISTRY, ids=[r[0] for r in REGISTRY])
+def test_prefix_invariant(name, make_input, calculator):
+    data = make_input()
+    before = data.copy() if isinstance(data, pd.DataFrame) else list(data)
+    cut_points = list(range(1, len(data)))
+    assert find_changed_prefixes(data, calculator, cut_points) == [], name
+    if isinstance(data, pd.DataFrame):
+        pd.testing.assert_frame_equal(data, before)
+    else:
+        assert data == before
+
+
+def test_day47_example_has_real_signals():
+    full = ma_cross_signals(day47_prices())
+    signals = full.loc[full["close_signal"].ne("none"), "close_signal"].to_dict()
+    assert signals == {20: "golden_cross", 27: "dead_cross", 32: "golden_cross"}
+    assert full["ma_5"].isna().sum() == 4 and full["ma_20"].isna().sum() == 19
+    assert full["previous_signal"].iloc[21] == "golden_cross"
+
+
+@pytest.mark.parametrize(
+    "make_input,calculator",
+    [(day47_prices, ma_cross_with_future), (_closes, sma_with_future)],
+    ids=["day47.shift(-1)", "list.future_close"],
+)
+def test_future_leak_is_detected(make_input, calculator):
+    data = make_input()
+    changed = find_changed_prefixes(data, calculator, list(range(20, len(data))))
+    assert changed, "미래 값을 쓰는 함수가 통과하면 안 된다"
+
+
+def test_bad_cut_points():
+    with pytest.raises(ValueError):
+        find_changed_prefixes([1.0, 2.0], lambda c: c, [2])

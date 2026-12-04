@@ -149,11 +149,14 @@ def run_backtest(
     params: BacktestParams | None = None,
     calendar: KrxCalendar | None = None,
     scores: pd.DataFrame | None = None,
+    qty_scale: pd.DataFrame | None = None,
     baseline: bool = True,
 ) -> BacktestResult:
     """상태 신호(날짜×종목 0/1)와 OHLCV 패널로 [start, end] 거래일을 시뮬레이션한다.
 
     scores 를 주면 같은 날 매수 후보를 점수 높은 순으로 고른다(동점·NaN 은 열 순서). 없으면 열 순서.
+    qty_scale 을 주면 매수 수량 = 정수(계산 수량 × 그날 계수) (ML weight 모드, PRD §4.3: 0.5 + 0.5·score).
+    계수는 신호일(t) 값이며 0~1 로 자르고, 결측이면 1(가중 없음).
     baseline=True 면 같은 종목·같은 비용의 동일가중 Buy&Hold 도 함께 계산한다(F-B6).
     """
     params = params or BacktestParams()
@@ -171,6 +174,7 @@ def run_backtest(
     halted_ = prices.halted.loc[idx, symbols].to_numpy()
     state_ = signals.loc[idx, symbols].to_numpy()
     score_ = scores.loc[idx, symbols].to_numpy() if scores is not None else None
+    scale_ = qty_scale.loc[idx, symbols].to_numpy() if qty_scale is not None else None
     close_dec = [[_dec(close_[i][j]) for j in range(len(symbols))] for i in range(len(days))]
 
     cash = params.initial_capital
@@ -244,6 +248,8 @@ def run_backtest(
                 atr_qty = atr_position_size(sym, d, price, order["equity"])
                 if atr_qty is not None:
                     qty = min(qty, atr_qty)
+                if order.get("scale") is not None:
+                    qty = int(qty * order["scale"])
                 if qty <= 0:
                     orders.append({**rec, "status": "skipped", "note": "insufficient_cash_or_cap"})
                     continue
@@ -305,7 +311,14 @@ def run_backtest(
             candidates.sort(key=lambda j: (pd.isna(score_[i][j]), -(0.0 if pd.isna(score_[i][j]) else score_[i][j]), j))
         slots = params.max_symbols - (len(positions) - len(sells))
         buys = [
-            {"j": j, "side": "buy", "reason": "signal_entry", "signal_date": d, "equity": prev_equity}
+            {
+                "j": j,
+                "side": "buy",
+                "reason": "signal_entry",
+                "signal_date": d,
+                "equity": prev_equity,
+                "scale": _scale(scale_, i, j),
+            }
             for j in candidates[: max(0, slots)]
         ]
         pending = sells + buys
@@ -342,6 +355,15 @@ def run_backtest(
             "trades": result.baseline.metrics["trades"],
         }
     return result
+
+
+def _scale(scale_, i: int, j: int) -> Decimal | None:
+    if scale_ is None:
+        return None
+    v = scale_[i][j]
+    if pd.isna(v):
+        return None
+    return Decimal(str(round(min(1.0, max(0.0, float(v))), 6)))
 
 
 def _money(t: dict) -> dict:

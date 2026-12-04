@@ -8,12 +8,12 @@
     손절 뒤에는 상태 신호가 한 번 0 으로 돌아올 때까지 재진입하지 않는다(엔진 blocked 규칙과 동일).
   - universe strict(F-S3, 기본 ON): 스펙 universe 밖 종목은 규칙을 적용하지 않는다 → 상태 0.
 
-ML 점수(§4.3 ①안: 규칙 = 후보 필터, ML = 순위·수량 가중)는 M3. 지금은 `combine(..., use="off")` 만 동작한다.
+ML 점수(§4.3 ①안: 규칙 = 후보 필터, ML = 순위·수량 가중)는 `combine()` 이 붙인다(M3: off/rank/weight).
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
@@ -117,8 +117,60 @@ def decide(
     return Decision("none", "미보유·상태 0")
 
 
-def combine(candidates: list[str], ml_scores: dict[str, float] | None, use: str) -> list[str]:
-    """규칙 후보 + ML 점수 → 최종 후보 순서(§4.3). off 만 구현(M3 에서 rank/weight)."""
-    if use == "off" or ml_scores is None:
-        return list(candidates)
-    raise NotImplementedError(f"ml.use={use} 는 M3 에서 구현합니다.")
+@dataclass
+class Combined:
+    """combine() 결과. symbols = 최종 매수 후보 순서, weights = 수량 계수(off·rank 는 1.0)."""
+
+    symbols: list[str]
+    weights: dict[str, float]
+    use: str  # 실제 적용된 방식(채택되지 않은 모델이면 off)
+    warnings: list[str] = field(default_factory=list)
+    ranks: dict[str, int] = field(default_factory=dict)  # ML 점수 순위(1 = 최고), 점수 없는 종목은 없음
+
+
+def ml_weight(score: float | None) -> float:
+    """weight 모드 수량 계수 = 0.5 + 0.5·score (score 0~1 로 자름). 점수 없음 → 0.5(가장 보수적)."""
+    if score is None or score != score:
+        return 0.5
+    return 0.5 + 0.5 * min(1.0, max(0.0, float(score)))
+
+
+def combine(
+    candidates: list[str],
+    ml_scores: dict[str, float | None] | None,
+    use: str,
+    *,
+    max_symbols: int | None = None,
+    adopted: bool = True,
+) -> Combined:
+    """규칙 후보(이미 규칙 점수 순) + ML 점수(0~1) → 최종 후보 (PRD §4.3 ①안: 규칙 = 필터, ML = 순위·수량 가중).
+
+    off     후보 순서 그대로, 계수 1.
+    rank    ML 점수 높은 순으로 상위 max_symbols (점수 없는 종목은 뒤로, 동점은 규칙 순서).
+    weight  후보 순서 그대로, 계수 = 0.5 + 0.5·score.
+    채택되지 않은 모델(adopted=False)이거나 점수가 없으면 자동으로 off + 경고. ML 은 청산을 막지 못한다(매수 후보만 다룸).
+    """
+    if use not in ("off", "rank", "weight"):
+        raise ValueError(f"ml.use 는 off|rank|weight: {use}")
+    cands = list(candidates)
+    warnings: list[str] = []
+    if use != "off" and not adopted:
+        warnings.append(f"ML 모델이 채택(adopted)되지 않아 ml.use={use} 대신 off(규칙만)로 판단합니다.")
+        use = "off"
+    if use != "off" and ml_scores is None:
+        warnings.append(f"ML 점수가 없어 ml.use={use} 대신 off(규칙만)로 판단합니다.")
+        use = "off"
+    scores = ml_scores or {}
+    valid = sorted(
+        (s for s in cands if scores.get(s) is not None and scores.get(s) == scores.get(s)),
+        key=lambda s: (-float(scores[s]), cands.index(s)),
+    )
+    ranks = {s: i + 1 for i, s in enumerate(valid)}
+    if use == "rank":
+        ordered = valid + [s for s in cands if s not in ranks]
+        if max_symbols is not None:
+            ordered = ordered[:max_symbols]
+        return Combined(ordered, {s: 1.0 for s in ordered}, use, warnings, ranks)
+    if use == "weight":
+        return Combined(cands, {s: ml_weight(scores.get(s)) for s in cands}, use, warnings, ranks)
+    return Combined(cands, {s: 1.0 for s in cands}, use, warnings, ranks)

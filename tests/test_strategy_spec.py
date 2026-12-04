@@ -65,7 +65,7 @@ def test_prd_example_fields_and_defaults():
         {"exit": "shift(close, k) > 0", "params": {"k": -1}},  # params 음수 shift
         {"entry": "ml_score > 0.5"},  # 예약어
         {"stops": {"take_profit_pct": 5}},  # 엔진 미지원
-        {"ml": {"enabled": True, "use": "rank"}},  # ML 은 M3
+        {"ml": {"enabled": True, "use": "off"}},  # 켜 놓고 off 는 모순
         {"id": "drafts"},  # 예약 폴더
         {"id": "Bad ID"},
         {"unknown_field": 1},  # 오타 방지

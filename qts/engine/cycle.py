@@ -22,6 +22,7 @@ import logging
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 
 from .. import strategy as legacy_strategy
 from ..broker import BrokerError, build_broker, build_market_client
@@ -54,6 +55,7 @@ class CycleContext:
     broker: object | None
     dry_run: bool = False
     signal_mode: str = "spec"
+    models_root: Path | None = None  # ML 모델 레지스트리(기본 models/)
 
 
 @dataclass
@@ -97,11 +99,13 @@ class ScoredSymbol:
     basis: dict = field(default_factory=dict)
     state: int | None = None  # spec 모드 상태 신호
     sell_ratio: float | None = None  # None = 설정 sell_ratio
+    ml: dict | None = None  # {score, rank, model_id, trained_until} (PRD §4.9)
 
 
 @dataclass
 class Scores:
     items: list[ScoredSymbol]
+    ml: dict = field(default_factory=dict)  # 모델 정보·경고(사이클 로그 settings.strategy.ml)
 
 
 @dataclass
@@ -300,7 +304,9 @@ def score(ctx: CycleContext, state: LoadedState, snap: MarketSnapshot, cand: Can
     s = ctx.settings
     items: list[ScoredSymbol] = []
     if cand.spec is not None:
-        return _score_spec(ctx, state, snap, cand)
+        scored = _score_spec(ctx, state, snap, cand)
+        _attach_ml(ctx, snap, cand, scored)
+        return scored
     for symbol in cand.symbols:
         stock = STOCK_MAP.get(symbol)
         if not stock:
@@ -385,6 +391,59 @@ def _score_spec(ctx: CycleContext, state: LoadedState, snap: MarketSnapshot, can
     return Scores(items)
 
 
+def _attach_ml(ctx: CycleContext, snap: MarketSnapshot, cand: Candidates, scored: Scores) -> None:
+    """스펙 ml.enabled 이면 모델(스펙 model_id, 없으면 최신 adopted)로 universe 단면 점수를 붙인다(PRD §4.3·§4.9).
+
+    채택되지 않았거나 모델이 없으면 점수는 기록하되(있으면) combine 에서 off 로 떨어진다. ML 은 청산을 막지 못한다.
+    """
+    spec = cand.spec
+    assert spec is not None
+    if not spec.ml.enabled:
+        scored.ml = {"use": "off"}
+        return
+    from ..ml import registry
+    from ..ml.pipeline import MlConfig, latest_scores
+
+    info: dict = {"use": spec.ml.use, "model_id": spec.ml.model_id, "adopted": False, "warnings": []}
+    scored.ml = info
+    try:
+        if spec.ml.model_id:
+            model, meta = registry.load_model(spec.ml.model_id, ctx.models_root)
+        else:
+            meta = registry.latest_adopted(ctx.models_root)
+            if meta is None:
+                info["warnings"].append("채택(adopted)된 ML 모델이 없어 규칙만(off)으로 판단합니다.")
+                return
+            model, meta = registry.load_model(meta["model_id"], ctx.models_root)
+    except (registry.ModelError, ValueError, OSError) as exc:
+        info["warnings"].append(f"ML 모델을 읽지 못해 규칙만(off)으로 판단합니다: {exc}")
+        return
+    info.update(model_id=meta["model_id"], adopted=bool(meta.get("adopted")), trained_until=meta.get("trained_until"))
+    # 단면 표준화는 학습 때와 같은 종목 집합(모델 universe ∩ 받은 일봉)으로 한다. 점수는 스펙 후보에만 붙인다.
+    pool = meta.get("universe") or list(snap.candles)
+    candles = {sym: snap.candles[sym] for sym in pool if snap.candles.get(sym)}
+    if not candles:
+        info["warnings"].append("ML 점수를 낼 일봉이 없습니다.")
+        return
+    try:
+        result, asof = latest_scores(model, panel_from_candles(candles), MlConfig.load())
+    except (ValueError, KeyError) as exc:
+        info["warnings"].append(f"ML 점수 계산 실패 — 규칙만(off)으로 판단합니다: {exc}")
+        return
+    info["asof"] = asof
+    info["scores"] = True
+    for item in scored.items:
+        r = result.get(item.symbol)
+        item.ml = {
+            "score": None if r is None else r["score"],
+            "rank": None if r is None else r["rank"],
+            "of": None if r is None else r["of"],
+            "pred": None if r is None else r["pred"],
+            "model_id": meta["model_id"],
+            "trained_until": meta.get("trained_until"),
+        }
+
+
 # ── 5. plan_orders ────────────────────────────────────────────────────────
 
 
@@ -411,10 +470,22 @@ def plan_orders(ctx: CycleContext, state: LoadedState, scores: Scores, cand: Can
     spec = cand.spec
     sells = [i for i in scores.items if i.side == "sell" and store.position(i.symbol)]
     buys = [i for i in scores.items if i.side == "buy"]
-    buys = [
-        i for i in buys if i.symbol in set(spec_signal.combine([b.symbol for b in buys], None, spec.ml.effective_use))
-    ]
-    buys.sort(key=lambda i: (i.score is None, -(i.score or 0.0), cand.symbols.index(i.symbol)))
+    buys.sort(key=lambda i: (i.score is None, -(i.score or 0.0), cand.symbols.index(i.symbol)))  # 규칙 점수 순
+    ml_scores = None
+    if scores.ml.get("scores"):
+        ml_scores = {i.symbol: (i.ml or {}).get("score") for i in buys}
+    combined = spec_signal.combine(
+        [i.symbol for i in buys],
+        ml_scores,
+        spec.ml.effective_use,
+        max_symbols=spec.position_sizing.max_symbols,
+        adopted=bool(scores.ml.get("adopted")),
+    )
+    if spec.ml.enabled:
+        scores.ml["applied_use"] = combined.use
+        scores.ml["warnings"] = [*scores.ml.get("warnings", []), *combined.warnings]
+    by_symbol = {i.symbol: i for i in buys}
+    ordered = [by_symbol[sym] for sym in combined.symbols]
     held_count = sum(1 for p in state.positions.values() if int(p.get("quantity") or 0) > 0)
     slots = max(0, spec.position_sizing.max_symbols - (held_count - len(sells)))
     orders = [
@@ -422,12 +493,18 @@ def plan_orders(ctx: CycleContext, state: LoadedState, scores: Scores, cand: Can
         for i in sells
     ]
     notes = []
-    for i in buys[:slots]:
-        orders.append(
-            PlannedOrder(
-                i.symbol, i.name, "buy", max(1, int(s.per_trade_budget * s.buy_ratio / i.price)), i.price, i.reasons
-            )
-        )
+    for i in ordered[:slots]:
+        qty = max(1, int(s.per_trade_budget * s.buy_ratio / i.price))
+        reasons = list(i.reasons)
+        if combined.use != "off":
+            rank = combined.ranks.get(i.symbol)
+            reasons.append(f"ML 순위 {rank}/{len(combined.ranks)}" if rank else "ML 점수 없음")
+        w = combined.weights.get(i.symbol, 1.0)
+        if combined.use == "weight":
+            qty = max(1, int(qty * w))
+            reasons.append(f"ML 수량 계수 {w:.2f}")
+        orders.append(PlannedOrder(i.symbol, i.name, "buy", qty, i.price, reasons))
+    buys = ordered
     if len(buys) > slots:
         notes.append(
             f"매수 후보 {len(buys)}개 중 빈자리 {slots}개만 주문(max_symbols={spec.position_sizing.max_symbols})"
@@ -608,9 +685,12 @@ def record(
                 "error": i.error,
                 "basis": i.basis,
                 **({"state": i.state} if i.state is not None else {}),
+                **({"ml": i.ml} if i.ml is not None else {}),
             }
             for i in scores.items
         )
+        if scores.ml and "settings" in log:
+            log["settings"]["strategy"]["ml"] = scores.ml
     if plan is not None and plan.notes:
         log["plan_notes"] = plan.notes
     if gate is not None:
@@ -694,6 +774,7 @@ class Cycle:
         market: MarketData | None = None,
         broker=None,
         signal_mode: str | None = None,
+        models_root: Path | None = None,
     ):
         self.settings = settings.clamped()
         if self.settings.aggressive:
@@ -704,10 +785,13 @@ class Cycle:
         self.signal_mode = signal_mode or self.settings.signal_mode
         if self.signal_mode not in SIGNAL_MODES:
             raise ValueError(f"알 수 없는 signal_mode: {self.signal_mode}")
+        self.models_root = models_root
         self.last_stages: dict = {}
 
     def run_cycle(self, dry_run: bool = False) -> dict:
-        ctx = CycleContext(self.settings, self.store, self.market, self.broker, dry_run, self.signal_mode)
+        ctx = CycleContext(
+            self.settings, self.store, self.market, self.broker, dry_run, self.signal_mode, self.models_root
+        )
         st = load_state(ctx)
         self.last_stages = {"state": st}
         if st.halted:

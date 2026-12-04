@@ -17,6 +17,9 @@ qts strategy validate ma-cross-basic --start 2023-01-02 --end 2025-12-30   # 합
 qts validate ma-cross-basic ...          # 위와 같음(PRD F-C5 이름)
 qts strategy pine --all                  # Pine Script v6 내보내기(exports/pine/)
 qts strategy retire ma-cross-basic 1
+qts ml report ma-cross-basic             # 워크포워드 + ML off/rank/weight 비교 → runs/…/ml_compare.md
+qts ml train                             # 검증·채택 판정 → models/{model_id}/ (주 1회, --force)
+qts ml final-eval <model_id>             # 최종 평가 구간(마지막 12개월) 열기 — events 에 기록
 qts kill "사유" / resume                  # 비상 정지 / 해제
 qts reset                                # 장부 초기화
 qts migrate-state data/state.json        # 구 local-py state.json → SQLite 일회성 이전
@@ -532,6 +535,176 @@ def _add_validate_args(p: argparse.ArgumentParser) -> None:
     p.set_defaults(func=cmd_strategy_validate)
 
 
+# ── ML (M3) ─────────────────────────────────────────────────────────────
+def _ml_config(args):
+    from .ml.pipeline import MlConfig
+
+    return MlConfig.load(Path(args.ml_config) if getattr(args, "ml_config", None) else None)
+
+
+def _ml_print_eval(ev, out_dir) -> None:
+    ic, q = ev.ev["ic"], ev.ev["quantile"]
+    for n in ev.notes:
+        print(f"  ! {n}")
+    print(
+        f"표본 외 IC 평균 {ic['ic_mean']} / 양수 비율 {ic['ic_positive_ratio']} / t {ic['t_stat']} "
+        f"(겹침 없음 t {ic['t_stat_nonoverlap']}) / {ic['days']}일"
+    )
+    print(f"상위−하위 분위 {ev.cfg.horizon}일 수익 차이 평균 {q['spread_mean']}")
+    if ev.compare is not None:
+        print(f"비교 백테스트 {ev.compare.start} ~ {ev.compare.end} {len(ev.compare.symbols)}종목")
+        print(f"{'':<14}{'최종자산':>14}{'CAGR':>9}{'MDD':>9}{'샤프':>8}{'거래':>6}")
+        for k, m in ev.compare.metrics().items():
+            sharpe = "-" if m["sharpe"] is None else f"{m['sharpe']:.2f}"
+            print(
+                f"{k:<14}{float(m['final_equity']):>14,.0f}{_pct(m['cagr']):>9}{_pct(m['mdd']):>9}{sharpe:>8}"
+                f"{m['trades'] if m['trades'] is not None else '-':>6}"
+            )
+    for c in ev.verdict["checks"]:
+        print(f"  {c['name']:<22}{_fmt(c['value']):>12}  {c['threshold']:<20} {'통과' if c['ok'] else '불합격'}")
+    print(f"채택 판정: {'채택' if ev.verdict['adopted'] else '불채택(규칙만으로 운영)'}")
+    if out_dir:
+        print(f"리포트: {out_dir / 'ml_compare.md'}")
+
+
+def cmd_ml_report(args) -> int:
+    from .backtest.engine import DataMissingError
+    from .ml.pipeline import run_evaluation, write_report
+    from .strategy.spec import SpecError
+
+    s = _settings_from_args(args)
+    spec = _resolve_spec(args.spec)
+    if spec is None:
+        return 2
+    try:
+        cfg = _ml_config(args)
+        ev = run_evaluation(s, cfg, spec, cache_hours=args.cache_hours)
+    except (DataMissingError, SpecError, ValueError) as exc:
+        print(f"ML 리포트 중단: {exc}", file=sys.stderr)
+        return 1
+    out = write_report(ev, s, Path(args.runs_dir) if args.runs_dir else None)
+    print(f"[ml report] {spec.label()} / 시세={s.market_data_source}")
+    _ml_print_eval(ev, out)
+    return 0
+
+
+def cmd_ml_train(args) -> int:
+    from datetime import UTC, datetime
+
+    from .backtest.engine import DataMissingError
+    from .ml import registry
+    from .ml.pipeline import run_evaluation, train_and_register, write_report
+    from .strategy.spec import SpecError
+
+    s = _settings_from_args(args)
+    cfg = _ml_config(args)
+    last = registry.latest(Path(args.models_dir) if args.models_dir else None)
+    if last and not args.force:
+        age = datetime.now(UTC) - datetime.fromisoformat(last["created_at"])
+        if age.days < cfg.retrain_days:
+            print(
+                f"최근 모델 {last['model_id']} 이 {age.days}일 전에 학습됨(주기 {cfg.retrain_days}일) — 건너뜀. --force 로 강제."
+            )
+            return 0
+    spec = _resolve_spec(args.spec or cfg.adoption_spec)
+    if spec is None:
+        return 2
+    try:
+        ev = run_evaluation(s, cfg, spec, cache_hours=args.cache_hours)
+    except (DataMissingError, SpecError, ValueError) as exc:
+        print(f"ML 학습 중단: {exc}", file=sys.stderr)
+        return 1
+    model_id = args.model_id or registry.new_model_id()
+    out = write_report(ev, s, Path(args.runs_dir) if args.runs_dir else None, model_id=model_id)
+    model_id, path, meta = train_and_register(
+        ev, s, model_id=model_id, models_root=Path(args.models_dir) if args.models_dir else None, report_dir=out
+    )
+    print(
+        f"[ml train] {model_id} / 판정 스펙 {spec.label()} / 시세={s.market_data_source} / 종목 {len(meta['universe'])}"
+    )
+    _ml_print_eval(ev, out)
+    print(
+        f"모델 저장: {path} (학습 {meta['trained_from']} ~ {meta['trained_until']}, 라벨 끝 {meta['label_until']}, "
+        f"adopted={meta['adopted']})"
+    )
+    return 0
+
+
+def cmd_ml_final_eval(args) -> int:
+    from datetime import UTC, datetime
+
+    from .ml import registry
+    from .ml.pipeline import final_evaluation
+
+    s = _settings_from_args(args)
+    cfg = _ml_config(args)
+    root = Path(args.models_dir) if args.models_dir else None
+    try:
+        prev = registry.final_eval_count(args.model_id, root)
+        registry.load_meta(args.model_id, root)
+    except registry.ModelError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    if prev and not args.again:
+        print(
+            f"{args.model_id} 의 최종 평가 구간은 이미 {prev}번 열렸습니다(1회 원칙). 그래도 열려면 --again.",
+            file=sys.stderr,
+        )
+        return 3
+    store = Store(s.db_path, s.user_id, s.initial_capital)
+    try:
+        # 열람은 결과와 상관없이 먼저 기록한다(중간에 실패해도 '열었다'는 사실은 남는다).
+        store.log_event("ml_final_eval_open", {"model_id": args.model_id, "previous_opens": prev})
+        result = final_evaluation(s, cfg, args.model_id, models_root=root, cache_hours=args.cache_hours)
+        record = {"time": datetime.now(UTC).isoformat(timespec="seconds"), **result}
+        count = registry.append_final_eval(args.model_id, record, root)
+        store.log_event(
+            "ml_final_eval",
+            {"model_id": args.model_id, "open_count": count, "ic": result["ic"], "period": result["period"]},
+        )
+    except (ValueError, registry.ModelError) as exc:
+        store.log_event("ml_final_eval_failed", {"model_id": args.model_id, "error": str(exc)[:300]})
+        print(f"최종 평가 중단: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        store.close()
+    ic, q = result["ic"], result["quantile"]
+    print(
+        f"[ml final-eval] {args.model_id} {result['period']['start']} ~ {result['period']['end']} (자료 끝 {result['data_end']})"
+    )
+    print(
+        f"IC 평균 {ic['ic_mean']} / 양수 비율 {ic['ic_positive_ratio']} / t {ic['t_stat']} "
+        f"(겹침 없음 t {ic['t_stat_nonoverlap']}) / {ic['days']}일 / 분위 차이 {q['spread_mean']}"
+    )
+    print(f"열람 {count}회째 — events 표와 models/{args.model_id}/final_eval.jsonl 에 기록했습니다.")
+    return 0
+
+
+def cmd_ml_list(args) -> int:
+    from .ml import registry
+
+    models = registry.list_models(Path(args.models_dir) if args.models_dir else None)
+    if not models:
+        print("모델 없음 (models/)")
+        return 0
+    for m in models:
+        ic = (m.get("validation") or {}).get("ic") or {}
+        print(
+            f"{m['model_id']:<28} adopted={str(m.get('adopted')):<5} 학습~{m.get('trained_until')} "
+            f"IC {ic.get('ic_mean')} / {ic.get('ic_positive_ratio')}  ({m.get('created_at')})"
+        )
+    return 0
+
+
+def _add_ml_common(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--ml-config", help="ML 설정 파일(기본 config/ml.json)")
+    p.add_argument("--runs-dir", help="리포트 위치(기본: 레포 루트 runs/)")
+    p.add_argument("--models-dir", help="모델 레지스트리 위치(기본: 레포 루트 models/)")
+    p.add_argument(
+        "--cache-hours", type=float, help="시세 캐시 허용 나이(시간). 크게 주면 로컬 캐시만 사용(기본: 설정값)"
+    )
+
+
 # ── 파서 ────────────────────────────────────────────────────────────────
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="qts", description="qts 퀀트 트레이딩 시스템")
@@ -615,6 +788,27 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("id")
     sp.add_argument("version", type=int)
     sp.set_defaults(func=cmd_strategy_retire)
+
+    p = sub.add_parser("ml", help="ML 점수(Ridge): train / report / final-eval / list")
+    msub = p.add_subparsers(dest="ml_command", required=True)
+    mp = msub.add_parser("report", parents=[common], help="워크포워드 + off/rank/weight 비교 → runs/…/ml_compare.md")
+    mp.add_argument("spec", help="비교할 전략 스펙(id·id@v·JSON 경로)")
+    _add_ml_common(mp)
+    mp.set_defaults(func=cmd_ml_report)
+    mp = msub.add_parser("train", parents=[common], help="검증·채택 판정 후 모델 저장(주 1회 재학습)")
+    mp.add_argument("--spec", help="샤프 비교에 쓸 스펙(기본 config/ml.json adoption_spec)")
+    mp.add_argument("--model-id", help="모델 id(기본 ridge-날짜-시각)")
+    mp.add_argument("--force", action="store_true", help="재학습 주기 전이라도 학습")
+    _add_ml_common(mp)
+    mp.set_defaults(func=cmd_ml_train)
+    mp = msub.add_parser("final-eval", parents=[common], help="최종 평가 구간을 연다(열 때마다 events 기록)")
+    mp.add_argument("model_id")
+    mp.add_argument("--again", action="store_true", help="이미 연 적이 있어도 다시 연다(기록됨)")
+    _add_ml_common(mp)
+    mp.set_defaults(func=cmd_ml_final_eval)
+    mp = msub.add_parser("list", parents=[common], help="모델 목록")
+    _add_ml_common(mp)
+    mp.set_defaults(func=cmd_ml_list)
 
     p = sub.add_parser("validate", parents=[common], help="= strategy validate")
     _add_validate_args(p)

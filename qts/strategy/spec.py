@@ -55,7 +55,9 @@ class _Strict(BaseModel):
 
 class MlConfig(_Strict):
     enabled: bool = False
-    model_id: str | None = None
+    model_id: str | None = (
+        None  # None = 최신 adopted 모델(models/). 채택되지 않은 모델이면 사이클이 자동으로 off + 경고
+    )
     use: Literal["off", "rank", "weight"] = "rank"  # PRD §4.3 기본 rank. enabled=false 면 실제로는 off
 
     @property
@@ -149,8 +151,8 @@ class StrategySpec(_Strict):
             )
         except FormulaError as exc:
             raise ValueError(f"산식 오류 — {exc}") from None
-        if self.ml.effective_use != "off":
-            raise ValueError("ml.enabled=true 는 아직 지원하지 않습니다(ML 점수는 M3). ml.enabled=false 로 두세요.")
+        if self.ml.enabled and self.ml.use == "off":
+            raise ValueError("ml.enabled=true 이면 ml.use 는 rank 또는 weight 여야 합니다(끄려면 enabled=false).")
         return self
 
     # ── 파생 값 ──

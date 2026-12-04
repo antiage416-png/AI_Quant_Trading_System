@@ -1,7 +1,7 @@
 {
   "id": "tpl-zscore-revert",
   "version": 0,
-  "checksum": "e4a56fca0afe3b8f",
+  "checksum": "7618e9b060a90ae6",
   "status": "draft",
   "name": "Z-Score 평균회귀",
   "description": "20일 z-score 가 -2 아래로 과매도되면 매수, 평균(0) 복귀 시 매도",
@@ -26,7 +26,6 @@
     "259960.KS",
     "036570.KS",
     "307950.KS",
-    "012510.KQ",
     "293490.KQ",
     "263750.KQ",
     "090430.KS",

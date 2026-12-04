@@ -1,7 +1,7 @@
 {
   "id": "score-threshold",
   "version": 0,
-  "checksum": "d42afd565e4001d4",
+  "checksum": "da957b11c16d0ae7",
   "status": "draft",
   "name": "지표 점수 임계값",
   "description": "규칙 없이 지표 점수만 쓴다. 정규화 점수 ±0.25(= 원점수 ±2) 에서 매수/매도.",
@@ -26,7 +26,6 @@
     "259960.KS",
     "036570.KS",
     "307950.KS",
-    "012510.KQ",
     "293490.KQ",
     "263750.KQ",
     "090430.KS",

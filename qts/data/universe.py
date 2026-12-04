@@ -22,7 +22,7 @@ QUANT_STOCKS = [
     {"symbol": "240810.KQ", "name": "원익IPS", "sector": "반도체", "market": "KOSDAQ"},
     {"symbol": "036930.KQ", "name": "주성엔지니어링", "sector": "반도체", "market": "KOSDAQ"},
     {"symbol": "357780.KQ", "name": "솔브레인", "sector": "반도체", "market": "KOSDAQ"},
-    # ── IT (10) ──
+    # ── IT (9) ──
     {"symbol": "035420.KS", "name": "NAVER", "sector": "IT", "market": "KOSPI"},
     {"symbol": "035720.KS", "name": "카카오", "sector": "IT", "market": "KOSPI"},
     {"symbol": "018260.KS", "name": "삼성에스디에스", "sector": "IT", "market": "KOSPI"},
@@ -30,7 +30,7 @@ QUANT_STOCKS = [
     {"symbol": "259960.KS", "name": "크래프톤", "sector": "IT", "market": "KOSPI"},
     {"symbol": "036570.KS", "name": "엔씨소프트", "sector": "IT", "market": "KOSPI"},
     {"symbol": "307950.KS", "name": "현대오토에버", "sector": "IT", "market": "KOSPI"},
-    {"symbol": "012510.KQ", "name": "더존비즈온", "sector": "IT", "market": "KOSDAQ"},
+    # 더존비즈온(012510)은 EQT 완전자회사화로 2026-07-15 상장폐지 → 제외(M3 후속). Yahoo 404.
     {"symbol": "293490.KQ", "name": "카카오게임즈", "sector": "IT", "market": "KOSDAQ"},
     {"symbol": "263750.KQ", "name": "펄어비스", "sector": "IT", "market": "KOSDAQ"},
     # ── K뷰티 (9) ──

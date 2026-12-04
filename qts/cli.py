@@ -201,7 +201,7 @@ def cmd_orders(args) -> int:
 
 
 def _spec_symbols(spec: dict | None, explicit: list[str] | None) -> list[str]:
-    """대상 종목: --symbols > 스펙 universe(6자리 코드) > 유니버스 31종목 전체."""
+    """대상 종목: --symbols > 스펙 universe(6자리 코드) > 유니버스 전체(30종목)."""
     if explicit:
         return list(explicit)
     codes = [str(c)[:6] for c in ((spec or {}).get("universe") or [])]

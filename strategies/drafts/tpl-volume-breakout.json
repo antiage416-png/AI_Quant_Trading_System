@@ -1,7 +1,7 @@
 {
   "id": "tpl-volume-breakout",
   "version": 0,
-  "checksum": "dbfd40a5d20d5614",
+  "checksum": "bbe7465babc447cc",
   "status": "draft",
   "name": "거래량 확인 돌파",
   "description": "20일 신고가를 평균 1.5배 거래량으로 돌파하면 매수, 10일 신저가 이탈 시 매도",
@@ -26,7 +26,6 @@
     "259960.KS",
     "036570.KS",
     "307950.KS",
-    "012510.KQ",
     "293490.KQ",
     "263750.KQ",
     "090430.KS",

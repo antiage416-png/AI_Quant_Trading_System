@@ -1,4 +1,4 @@
-"""5년 × 31종목 성능, 재현성(같은 입력 → 같은 metrics.json), runs/ 저장물, CLI."""
+"""5년 × 30종목 성능, 재현성(같은 입력 → 같은 metrics.json), runs/ 저장물, CLI."""
 
 from __future__ import annotations
 
@@ -44,8 +44,8 @@ def test_five_years_31_symbols_under_30s(capsys):
     result, _, _ = full_run()
     elapsed = time.perf_counter() - t0
     with capsys.disabled():
-        print(f"\n[성능] mock 5년×31종목 {result.metrics['period']['bars']}봉: {elapsed:.2f}초")
-    assert len(result.symbols) == 31 and result.metrics["period"]["bars"] > 1250
+        print(f"\n[성능] mock 5년×30종목 {result.metrics['period']['bars']}봉: {elapsed:.2f}초")
+    assert len(result.symbols) == 30 and result.metrics["period"]["bars"] > 1250
     assert elapsed < 30
     assert result.metrics["trades"]["trades"] > 0
 

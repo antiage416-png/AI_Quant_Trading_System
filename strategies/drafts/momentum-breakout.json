@@ -1,7 +1,7 @@
 {
   "id": "momentum-breakout",
   "version": 0,
-  "checksum": "9b2338082a127359",
+  "checksum": "0f69294adb3d15a0",
   "status": "draft",
   "name": "20일 신고가 돌파",
   "description": "20일 신고가 돌파 시 진입, 20일 신저가 이탈 시 청산.",
@@ -26,7 +26,6 @@
     "259960.KS",
     "036570.KS",
     "307950.KS",
-    "012510.KQ",
     "293490.KQ",
     "263750.KQ",
     "090430.KS",

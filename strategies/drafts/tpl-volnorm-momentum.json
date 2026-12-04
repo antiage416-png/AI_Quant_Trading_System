@@ -1,7 +1,7 @@
 {
   "id": "tpl-volnorm-momentum",
   "version": 0,
-  "checksum": "1ad54aaeb650ad32",
+  "checksum": "320de488db1581dc",
   "status": "draft",
   "name": "변동성 정규화 모멘텀",
   "description": "20일 수익률을 변동성으로 나눈 정규화 모멘텀이 1 이상이면 매수",
@@ -26,7 +26,6 @@
     "259960.KS",
     "036570.KS",
     "307950.KS",
-    "012510.KQ",
     "293490.KQ",
     "263750.KQ",
     "090430.KS",

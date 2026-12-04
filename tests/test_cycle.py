@@ -48,6 +48,7 @@ def _settings(tmp_path, **kw) -> Settings:
         "risk_cooldown_min": 0,
         "risk_max_orders_per_day": 0,
         "risk_daily_loss_limit_pct": 0,
+        "risk_sector_cap_pct": 0,  # M0 에는 섹터 상한이 없다(대조 기준). 섹터 상한은 tests/test_orders_cycle.py
         "strategy_id": "",
         "aggressive": False,
     }
@@ -106,7 +107,10 @@ def test_same_orders_as_m0_cycle(tmp_path, settings_kw, cycles, need_sell):
         assert _trades(b) == _trades(a)
         assert [x["symbol"] for x in b["signals"]] == [x["symbol"] for x in a["signals"]]
         assert [x["action"] for x in b["signals"]] == [x["action"] for x in a["signals"]]
-        assert b["risk"]["skipped"] == a["risk"]["skipped"]
+        # M4: 사이클 로그 risk.skipped 는 PRD §4.9 형식(reason=코드, detail=문구). M0 의 reason(문구)과 detail 을 대조
+        assert [(x["symbol"], x["side"], x["detail"]) for x in b["risk"]["skipped"]] == [
+            (x["symbol"], x["side"], x["reason"]) for x in a["risk"]["skipped"]
+        ]
     assert new_store.cash == pytest.approx(m0_store.cash)
     assert new_store.positions() == m0_store.positions()
 

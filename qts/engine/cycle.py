@@ -20,12 +20,18 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 from .. import strategy as legacy_strategy
-from ..broker import BrokerError, build_broker, build_market_client
+from ..broker import BalanceError, BrokerError, build_broker, build_market_client, tick
+from ..broker import orders as O
+from ..broker.base import code6
+from ..broker.real_guard import check_real_order
+from ..broker.settings import OrderConfig
+from ..calendar import KST, KrxCalendar, load_calendar, market_state
 from ..config import Settings
 from ..data.market_data import MarketData, is_krx_market_open
 from ..data.panel import panel_from_candles
@@ -36,12 +42,14 @@ from ..risk import risk_guard
 from ..store import Store
 from ..strategy import signal as spec_signal
 from ..strategy.spec import SpecError, StrategySpec, latest_approved
+from .execution import Account, OrderManager
 
 logger = logging.getLogger(__name__)
 
 BUY_ACTIONS = ("강력 매수", "매수")
 SELL_ACTIONS = ("강력 매도", "매도")
 SIGNAL_MODES = ("spec", "custom", "legacy")
+CYCLE_LOG_SCHEMA_VERSION = 1  # docs/schema/cycle_log.schema.json
 
 
 # ── 단계 입출력 ────────────────────────────────────────────────────────────
@@ -56,6 +64,18 @@ class CycleContext:
     dry_run: bool = False
     signal_mode: str = "spec"
     models_root: Path | None = None  # ML 모델 레지스트리(기본 models/)
+    orders: OrderManager | None = None  # live 모드 주문 계층(없으면 paper 가상 장부)
+    calendar: KrxCalendar | None = None
+    order_cfg: OrderConfig | None = None
+    asof: date | None = None  # 신호 기준일(이 날 종가까지만 쓴다). None = 받은 일봉 전부
+    clock: Callable[[], datetime] | None = None
+
+    @property
+    def live(self) -> bool:
+        return self.orders is not None
+
+    def now(self) -> datetime:
+        return (self.clock or (lambda: datetime.now(UTC)))()
 
 
 @dataclass
@@ -67,6 +87,11 @@ class LoadedState:
     halt_reason: str | None
     positions: dict[str, dict]
     stop_blocked: dict[str, bool]
+    account: Account | None = None  # live: 검증된 브로커 잔고(진실 원천, F-O7)
+    account_error: str | None = None  # live: 잔고 검증 실패 → 이번 사이클 주문 보류
+    confirm: dict | None = None  # live: 사이클 시작 체결 확인 요약
+    errors: list[str] = field(default_factory=list)
+    skip_reason: str | None = None  # 주문 단계까지 가지 않은 이유(balance_unavailable / data_not_ready)
 
 
 @dataclass
@@ -100,6 +125,8 @@ class ScoredSymbol:
     state: int | None = None  # spec 모드 상태 신호
     sell_ratio: float | None = None  # None = 설정 sell_ratio
     ml: dict | None = None  # {score, rank, model_id, trained_until} (PRD §4.9)
+    entry: bool | None = None  # spec 모드 entry/exit 산식 값(마지막 봉)
+    exit: bool | None = None
 
 
 @dataclass
@@ -114,8 +141,9 @@ class PlannedOrder:
     name: str
     side: str
     qty: int
-    price: float
+    price: float  # 신호 가격(기준일 종가)
     reasons: list[str]
+    sizing: dict = field(default_factory=dict)  # 수량을 정한 한도별 수량(사이클 로그 candidates[].sizing)
 
 
 @dataclass
@@ -133,36 +161,66 @@ class GateResult:
     halt_reason: str | None = None
     position_values: dict[str, float] = field(default_factory=dict)
     start_equity: float = 0.0
+    cash_available: float | None = None  # live: 주문가능 현금(미체결 매수 대금 차감)
 
 
 @dataclass
 class Submission:
     trades: list[dict]
+    orders: list[str] = field(default_factory=list)  # 이번 사이클에 만든 client_order_id
+    session: str | None = None  # live: 제출 시점 장 상태
 
 
 # ── 1. load_state ─────────────────────────────────────────────────────────
 
 
 def load_state(ctx: CycleContext) -> LoadedState:
+    """paper: 가상 장부 보유. live: 열린 주문 체결 확인 → 브로커 잔고 검증 → 봇 소유 범위 보유(F-O5·F-O7·F-O8)."""
     store = ctx.store
-    started_at = datetime.now(UTC)
+    started_at = ctx.now().astimezone(UTC)
     limits = risk_guard.RiskLimits.from_settings(ctx.settings, store)
-    return LoadedState(
+    halted = limits.kill_switch or store.risk.get("auto_enabled") is False
+    st = LoadedState(
         cycle_id=store.new_cycle_id(started_at),
         started_at=started_at,
         limits=limits,
-        halted=limits.kill_switch,
-        halt_reason=(store.risk.get("halt_reason") or "비상 정지 스위치 ON") if limits.kill_switch else None,
+        halted=halted,
+        halt_reason=(store.risk.get("halt_reason") or "비상 정지 스위치 ON") if halted else None,
         positions=store.positions(),
         stop_blocked=dict(store.risk.get("stop_blocked") or {}),
     )
+    if not ctx.live or halted:
+        if ctx.live:
+            st.positions = {}
+        return st
+    assert ctx.orders is not None
+    if not ctx.dry_run:
+        st.confirm = ctx.orders.confirm()
+        st.errors.extend(st.confirm.get("errors") or [])
+    try:
+        st.account = ctx.orders.account()
+    except (BalanceError, BrokerError) as exc:
+        st.account_error = f"잔고 확인 실패 — 이번 사이클 주문 보류: {exc}"
+        st.errors.append(st.account_error)
+        st.positions = {}
+        return st
+    st.positions = ctx.orders.bot_positions(st.account)
+    return st
 
 
 # ── 2. collect_data ───────────────────────────────────────────────────────
 
 
+def candle_date(row: dict) -> date:
+    return datetime.fromtimestamp(int(row["time"]), KST).date()
+
+
 def collect_data(ctx: CycleContext) -> MarketSnapshot:
-    """유니버스 전체의 일봉·지표·현재가. 데이터를 못 받은 종목은 '판단 불가'."""
+    """유니버스 전체의 일봉·지표·현재가. 데이터를 못 받은 종목은 '판단 불가'.
+
+    ctx.asof 가 있으면(live) 그날 종가까지만 쓴다 — 장중 미완성 봉으로 신호를 내지 않는다(백테스트 = 종가 신호 →
+    다음 거래일 시가 주문과 같게). 마지막 봉이 asof 보다 이르면 '전일 종가 미확정'으로 판단하지 않는다.
+    """
     indicators: dict[str, dict] = {}
     candles: dict[str, list[dict]] = {}
     prices: dict[str, float] = {}
@@ -172,6 +230,11 @@ def collect_data(ctx: CycleContext) -> MarketSnapshot:
         try:
             data = ctx.market.daily_candles(symbol)
             rows = data.get("candles") or []
+            if ctx.asof is not None:
+                rows = [r for r in rows if candle_date(r) <= ctx.asof]
+                last = candle_date(rows[-1]) if rows else None
+                if last != ctx.asof:
+                    raise ValueError(f"기준일 {ctx.asof} 종가 미확정(마지막 봉 {last})")
             ind = quant_indicators(symbol, rows, data.get("source") or "")
             indicators[symbol] = ind
             candles[symbol] = rows
@@ -386,6 +449,8 @@ def _score_spec(ctx: CycleContext, state: LoadedState, snap: MarketSnapshot, can
                 basis=signal_basis(ind),
                 state=st,
                 sell_ratio=1.0,  # 상태 신호 청산은 전량(백테스트 엔진과 같음)
+                entry=bool(sig.entry.iloc[-1]),
+                exit=bool(sig.exit.iloc[-1]),
             )
         )
     return Scores(items)
@@ -450,25 +515,28 @@ def _attach_ml(ctx: CycleContext, snap: MarketSnapshot, cand: Candidates, scored
 def plan_orders(ctx: CycleContext, state: LoadedState, scores: Scores, cand: Candidates) -> OrderPlan:
     """수량 산정(1회 예산 × buy_ratio, ATR 사이징은 M5). spec 모드는 매도 먼저, 매수는 점수 순·빈자리만큼."""
     s = ctx.settings
-    store = ctx.store
     if cand.spec is None:  # M0 와 같은 순서: 종목 순서대로 매수/매도
         orders = []
         for item in scores.items:
             if item.side == "buy":
                 qty = max(1, int(s.per_trade_budget * s.buy_ratio / item.price))
-                orders.append(PlannedOrder(item.symbol, item.name, "buy", qty, item.price, item.reasons))
+                orders.append(
+                    PlannedOrder(item.symbol, item.name, "buy", qty, item.price, item.reasons, {"budget_qty": qty})
+                )
             elif item.side == "sell":
-                held = store.position(item.symbol)
+                held = state.positions.get(item.symbol)
                 if not held:
                     continue
                 ratio = s.sell_ratio if item.sell_ratio is None else item.sell_ratio
                 q = int(held["quantity"])
                 qty = q if ratio >= 1.0 else max(1, int(q * ratio))
-                orders.append(PlannedOrder(item.symbol, item.name, "sell", qty, item.price, item.reasons))
+                orders.append(
+                    PlannedOrder(item.symbol, item.name, "sell", qty, item.price, item.reasons, {"requested": qty})
+                )
         return OrderPlan(orders)
 
     spec = cand.spec
-    sells = [i for i in scores.items if i.side == "sell" and store.position(i.symbol)]
+    sells = [i for i in scores.items if i.side == "sell" and state.positions.get(i.symbol)]
     buys = [i for i in scores.items if i.side == "buy"]
     buys.sort(key=lambda i: (i.score is None, -(i.score or 0.0), cand.symbols.index(i.symbol)))  # 규칙 점수 순
     ml_scores = None
@@ -488,10 +556,10 @@ def plan_orders(ctx: CycleContext, state: LoadedState, scores: Scores, cand: Can
     ordered = [by_symbol[sym] for sym in combined.symbols]
     held_count = sum(1 for p in state.positions.values() if int(p.get("quantity") or 0) > 0)
     slots = max(0, spec.position_sizing.max_symbols - (held_count - len(sells)))
-    orders = [
-        PlannedOrder(i.symbol, i.name, "sell", int(store.position(i.symbol)["quantity"]), i.price, i.reasons)
-        for i in sells
-    ]
+    orders = []
+    for i in sells:
+        q = int(state.positions[i.symbol]["quantity"])
+        orders.append(PlannedOrder(i.symbol, i.name, "sell", q, i.price, i.reasons, {"requested": q}))
     notes = []
     for i in ordered[:slots]:
         qty = max(1, int(s.per_trade_budget * s.buy_ratio / i.price))
@@ -499,11 +567,13 @@ def plan_orders(ctx: CycleContext, state: LoadedState, scores: Scores, cand: Can
         if combined.use != "off":
             rank = combined.ranks.get(i.symbol)
             reasons.append(f"ML 순위 {rank}/{len(combined.ranks)}" if rank else "ML 점수 없음")
+        sizing = {"budget_qty": qty, "atr_rule": None}  # ATR 사이징은 M5
         w = combined.weights.get(i.symbol, 1.0)
         if combined.use == "weight":
             qty = max(1, int(qty * w))
+            sizing["ml_weight_qty"] = qty
             reasons.append(f"ML 수량 계수 {w:.2f}")
-        orders.append(PlannedOrder(i.symbol, i.name, "buy", qty, i.price, reasons))
+        orders.append(PlannedOrder(i.symbol, i.name, "buy", qty, i.price, reasons, sizing))
     buys = ordered
     if len(buys) > slots:
         notes.append(
@@ -516,10 +586,34 @@ def plan_orders(ctx: CycleContext, state: LoadedState, scores: Scores, cand: Can
 
 
 def risk_gate(ctx: CycleContext, state: LoadedState, snap: MarketSnapshot, plan: OrderPlan) -> GateResult:
-    """일손실 한도(사전) → 주문별 일 주문 수·종목 비중·쿨다운. 주문 순서대로 앞 주문이 체결된다고 보고 누적한다."""
+    """일손실 한도(사전) → 주문별 일 주문 수·종목 비중·섹터 비중·(live) 매도가능·현금·쿨다운.
+
+    주문 순서대로 앞 주문이 체결된다고 보고 누적한다. live 는 브로커 잔고 기준이고, 미체결 매수 금액을 비중·현금에
+    미리 넣는다(F-R3). 위험 상태 저장소를 쓸 수 없으면 주문하지 않는다(F-R5).
+    """
     store, limits = ctx.store, state.limits
-    _cash, equity_now, position_values = store.equity(snap.prices)
-    start_equity = risk_guard.day_start_equity(store, equity_now)
+    if ctx.live and state.account is not None:
+        acct = state.account
+        equity_now = acct.total_eval
+        position_values = {sym: acct.value_of(sym) for sym in _held_symbols(acct)}
+        exposure = ctx.orders.open_buy_exposure()
+        for sym, v in exposure.items():
+            position_values[sym] = position_values.get(sym, 0.0) + v
+        cash_available = max(0.0, acct.cash - sum(exposure.values()))
+    else:
+        _cash, equity_now, position_values = store.equity(snap.prices)
+        exposure, cash_available = {}, None
+    store_error = None
+    if ctx.live and not ctx.dry_run:
+        try:  # F-R5: 위험 상태(일 시작 자산·쿨다운·일 주문 수)를 기록할 수 없으면 주문 금지
+            store.save()
+            store.conn.execute("SELECT COUNT(*) FROM risk_state").fetchone()
+            start_equity = risk_guard.day_start_equity(store, equity_now)
+        except Exception as exc:  # noqa: BLE001
+            store_error = f"위험 상태 저장소 사용 불가 — 주문 금지: {exc}"
+            start_equity = float((store.risk.get("day_start_equity") or {}).get(risk_guard.today_key()) or equity_now)
+    else:
+        start_equity = risk_guard.day_start_equity(store, equity_now)
     day_pnl = risk_guard.daily_pnl_pct(start_equity, equity_now)
     orders_today = risk_guard.orders_today(store)
     risk = {
@@ -530,65 +624,141 @@ def risk_gate(ctx: CycleContext, state: LoadedState, snap: MarketSnapshot, plan:
         "limits": limits.to_dict(),
         "skipped": [],
     }
+    if exposure:
+        risk["open_buy_exposure"] = {k: round(v, 2) for k, v in exposure.items()}
+    if cash_available is not None:
+        risk["cash_available"] = round(cash_available, 2)
     if risk_guard.daily_loss_breached(start_equity, equity_now, limits.daily_loss_limit_pct):
         reason = f"일손실 한도 초과: 당일 {day_pnl:+.2f}% ≤ -{limits.daily_loss_limit_pct}%"
         risk.update(halted=True, reason=reason)
         return GateResult(
             [], [], risk, halted=True, halt_reason=reason, position_values=position_values, start_equity=start_equity
         )
+    if store_error:
+        risk["store_error"] = store_error
+        skipped = [_skip(o, "risk_store_unavailable", store_error) for o in plan.orders]
+        risk["skipped"] = [_public_skip(x) for x in skipped]
+        return GateResult([], skipped, risk, position_values=position_values, start_equity=start_equity)
 
+    sector_of = {x["symbol"]: x.get("sector") for x in QUANT_STOCKS}
     approved: list[PlannedOrder] = []
     skipped: list[dict] = []
     projected = orders_today
+    cash_left = cash_available
     for order in plan.orders:
+        sizing = dict(order.sizing)
         if limits.max_orders_per_day > 0 and projected >= limits.max_orders_per_day:
-            skipped.append(_skip(order, f"일 주문 수 한도 {limits.max_orders_per_day}건 도달"))
+            skipped.append(_skip(order, "daily_order_limit", f"일 주문 수 한도 {limits.max_orders_per_day}건 도달"))
             continue
         qty, note = order.qty, None
+        if ctx.live:
+            dup = ctx.orders.ordered_today(order.symbol, order.side)
+            if dup is not None:
+                skipped.append(
+                    _skip(
+                        order,
+                        "already_ordered_today",
+                        f"오늘 같은 종목·방향 주문 있음({dup.status}, {dup.client_order_id})",
+                    )
+                )
+                continue
         if order.side == "buy":
             qty, note = risk_guard.cap_buy_quantity(
                 qty, order.price, position_values.get(order.symbol, 0.0), equity_now, limits.max_position_pct
             )
+            sizing["weight_cap"] = qty
             if qty <= 0:
-                skipped.append(_skip(order, note or "위험관리 규칙"))
+                skipped.append(_skip(order, "position_cap", note or "위험관리 규칙"))
                 continue
+            sector = sector_of.get(order.symbol)
+            if sector and limits.sector_cap_pct > 0:
+                used = sum(v for sym, v in position_values.items() if sector_of.get(sym) == sector)
+                qty2, snote = risk_guard.cap_sector_quantity(qty, order.price, used, equity_now, limits.sector_cap_pct)
+                sizing["sector_cap"] = qty2
+                if qty2 <= 0:
+                    skipped.append(_skip(order, "sector_cap", f"{sector} {snote}"))
+                    continue
+                if qty2 < qty:
+                    note = f"{sector} {snote}"
+                qty = qty2
+            if cash_left is not None:
+                cash_qty = int(cash_left // order.price) if order.price > 0 else 0
+                sizing["cash_cap"] = cash_qty
+                if cash_qty <= 0:
+                    skipped.append(_skip(order, "cash", f"주문가능 현금 부족({cash_left:,.0f}원)"))
+                    continue
+                if cash_qty < qty:
+                    note = f"주문가능 현금으로 수량 {qty}→{cash_qty}주 축소"
+                    qty = cash_qty
+        elif ctx.live and state.account is not None:
+            qty, snote = ctx.orders.sellable(order.symbol, qty, state.account)
+            sizing["sell_available"] = qty
+            if qty <= 0:
+                skipped.append(_skip(order, "sell_unavailable", snote or "매도 가능 수량 없음"))
+                continue
+            note = snote
         if not ctx.dry_run and not risk_guard.acquire_order_slot(store, order.symbol, order.side, limits.cooldown_min):
-            skipped.append(_skip(order, f"중복 주문 방지: {limits.cooldown_min}분 내 동일 종목·방향 주문 존재"))
+            skipped.append(
+                _skip(order, "cooldown", f"중복 주문 방지: {limits.cooldown_min}분 내 동일 종목·방향 주문 존재")
+            )
             continue
-        reasons = [*order.reasons, f"위험관리: {note}"] if note and order.side == "buy" else order.reasons
-        approved.append(PlannedOrder(order.symbol, order.name, order.side, qty, order.price, reasons))
+        reasons = [*order.reasons, f"위험관리: {note}"] if note else order.reasons
+        sizing["final"] = qty
+        approved.append(PlannedOrder(order.symbol, order.name, order.side, qty, order.price, reasons, sizing))
         projected += 1
-    risk["skipped"] = [{k: v for k, v in s.items() if k != "price"} for s in skipped]
-    return GateResult(approved, skipped, risk, position_values=position_values, start_equity=start_equity)
+        if order.side == "buy":
+            position_values[order.symbol] = position_values.get(order.symbol, 0.0) + qty * order.price
+            if cash_left is not None:
+                cash_left -= qty * order.price
+    risk["skipped"] = [_public_skip(x) for x in skipped]
+    return GateResult(
+        approved,
+        skipped,
+        risk,
+        position_values=position_values,
+        start_equity=start_equity,
+        cash_available=cash_available,
+    )
 
 
-def _skip(order: PlannedOrder, reason: str) -> dict:
-    return {"symbol": order.symbol, "name": order.name, "side": order.side, "reason": reason, "price": order.price}
+def _held_symbols(acct: Account) -> list[str]:
+    from .execution import symbol_of
+
+    return [symbol_of(code) for code in acct.holdings]
+
+
+def _skip(order: PlannedOrder, code: str, detail: str) -> dict:
+    return {
+        "symbol": order.symbol,
+        "name": order.name,
+        "side": order.side,
+        "reason": code,
+        "detail": detail,
+        "price": order.price,
+        "sizing": order.sizing,
+    }
+
+
+def _public_skip(sk: dict) -> dict:
+    return {k: sk[k] for k in ("symbol", "name", "side", "reason", "detail")}
 
 
 # ── 7. submit ─────────────────────────────────────────────────────────────
 
 
 def submit(ctx: CycleContext, state: LoadedState, gate: GateResult) -> Submission:
-    """가상 장부 체결(+ live 면 브로커 주문). 미체결이면 쿨다운 슬롯 반환."""
+    """paper: 가상 장부 체결. live: 주문 계층(PENDING → 전송 → ACCEPTED/UNKNOWN/REJECTED), 장부는 체결 확인 뒤(F-O7).
+
+    미체결·생략이면 쿨다운 슬롯 반환(F-R3).
+    """
+    if ctx.live:
+        return _submit_live(ctx, state, gate)
     s, store = ctx.settings, ctx.store
     trades: list[dict] = []
     for order in gate.approved:
         reason_text = f"[{s.mode}] " + " | ".join(str(r) for r in order.reasons)
         if ctx.dry_run:
-            trades.append(
-                {
-                    "time": datetime.now(UTC).isoformat(),
-                    "symbol": order.symbol,
-                    "name": order.name,
-                    "action": order.side,
-                    "quantity": order.qty,
-                    "price": order.price,
-                    "reason": reason_text,
-                    "status": "dry_run",
-                    "type": "auto",
-                }
-            )
+            trades.append(_dry_trade(order, reason_text))
             continue
         trade = store.execute_trade(
             order.symbol, order.name, order.side, order.price, order.qty, reason_text, cycle_id=state.cycle_id
@@ -598,31 +768,202 @@ def submit(ctx: CycleContext, state: LoadedState, gate: GateResult) -> Submissio
             risk_guard.release_order_slot(store, order.symbol, order.side)
             continue
         gate.risk["orders_today"] = risk_guard.increment_orders_today(store)
-        executed = int(trade.get("quantity") or order.qty)
-        delta = order.price * executed
-        pv = gate.position_values
-        pv[order.symbol] = max(0.0, pv.get(order.symbol, 0.0) + (delta if order.side == "buy" else -delta))
-        live = _place_live_order(ctx, order.symbol, order.side, executed, order.price)
-        if live:
-            trades[-1]["live_order"] = live
     return Submission(trades)
 
 
-def _place_live_order(ctx: CycleContext, symbol: str, side: str, qty: int, price: float) -> dict | None:
-    """M0 place_live_order 와 같다. build_broker 가 실전 KIS 를 거부하므로 여기까지 오는 것은 mock·KIS 모의뿐."""
-    s = ctx.settings
-    if s.mode != "live" or ctx.broker is None or qty <= 0:
-        return None
-    if s.kis_enforce_market_hours and not is_krx_market_open():
-        return {"status": "skipped", "reason": "market_closed"}
-    try:
-        return ctx.broker.place_order(symbol, side, qty, price, order_type="LIMIT")
-    except (BrokerError, Exception) as exc:
-        logger.warning("실주문 실패 (%s %s x%d): %s", side, symbol, qty, exc)
-        return {"status": "error", "error": str(exc)}
+def _dry_trade(order: PlannedOrder, reason_text: str) -> dict:
+    return {
+        "time": datetime.now(UTC).isoformat(),
+        "symbol": order.symbol,
+        "name": order.name,
+        "action": order.side,
+        "quantity": order.qty,
+        "price": order.price,
+        "reason": reason_text,
+        "status": "dry_run",
+        "type": "auto",
+    }
+
+
+def _skip_trade(order: PlannedOrder, code: str, detail: str) -> dict:
+    return {
+        "time": datetime.now(UTC).isoformat(),
+        "symbol": order.symbol,
+        "name": order.name,
+        "action": order.side,
+        "quantity": 0,
+        "price": order.price,
+        "reason": f"[주문 생략] {detail}",
+        "status": "skipped",
+        "skip_code": code,
+        "type": "auto",
+    }
+
+
+def _submit_live(ctx: CycleContext, state: LoadedState, gate: GateResult) -> Submission:
+    s, store, mgr = ctx.settings, ctx.store, ctx.orders
+    assert mgr is not None and state.account is not None
+    cfg = ctx.order_cfg or mgr.cfg
+    trades: list[dict] = []
+    coids: list[str] = []
+    if ctx.dry_run:
+        return Submission([_dry_trade(o, f"[{s.run_mode}] " + " | ".join(o.reasons)) for o in gate.approved])
+    cal = ctx.calendar or load_calendar()
+    session, why = market_state(ctx.now(), cal)
+    if session != "open" and (s.kis_enforce_market_hours or mgr.env != "mock"):  # 장 시간 무시는 mock 리허설만
+        for order in gate.approved:  # 휴장일·장외: submit 단계를 건너뛰고 사유 기록(PRD 작업 9)
+            risk_guard.release_order_slot(store, order.symbol, order.side)
+            trades.append(_skip_trade(order, f"market_{session}", why))
+            gate.skipped.append(_skip(order, f"market_{session}", why))
+        gate.risk["skipped"] = [_public_skip(x) for x in gate.skipped]
+        return Submission(trades, [], session)
+    cash_left = gate.cash_available if gate.cash_available is not None else state.account.cash
+    spent_real = 0.0
+    for order in gate.approved:
+        reason_text = f"[{s.run_mode}] " + " | ".join(str(r) for r in order.reasons)
+
+        def give_up(code: str, detail: str, order=order) -> None:
+            risk_guard.release_order_slot(store, order.symbol, order.side)
+            trades.append(_skip_trade(order, code, detail))
+            gate.skipped.append(_skip(order, code, detail))
+
+        try:  # F-D4: 주문 직전 현재가 재조회
+            quote = ctx.market.quote(order.symbol)
+            ref = float(quote.get("price") or 0)
+        except Exception as exc:  # noqa: BLE001
+            give_up("requote_failed", f"주문 직전 현재가 조회 실패: {exc}")
+            continue
+        if ref <= 0:
+            give_up("requote_failed", "주문 직전 현재가 0")
+            continue
+        move = abs(ref / order.price - 1) * 100 if order.price else 0.0
+        if move > cfg.max_requote_move_pct:
+            give_up("price_moved", f"현재가 {ref:,.0f} 가 신호 가격 {order.price:,.0f} 대비 {move:.1f}% 움직임")
+            continue
+        offset = cfg.buy_offset_ticks if order.side == "buy" else cfg.sell_offset_ticks
+        limit = tick.limit_price(ref, order.side, offset)
+        upper, lower = quote.get("upper_limit"), quote.get("lower_limit")
+        if order.side == "buy" and upper:
+            limit = min(limit, tick.round_down(float(upper)))
+        if order.side == "sell" and lower:
+            limit = max(limit, tick.round_up(float(lower)))
+        qty = order.qty
+        if order.side == "buy":
+            cash_qty = int(cash_left // limit) if limit > 0 else 0
+            if cash_qty <= 0:
+                give_up("cash", f"주문가능 현금 부족({cash_left:,.0f}원 < 지정가 {limit:,}원)")
+                continue
+            qty = min(qty, cash_qty)
+        if mgr.env == "real":  # F-O9 (M4 에서는 build_broker 가 실전을 만들지 않아 도달하지 않는다)
+            why_real = check_real_order(qty * limit, spent_real, cfg)
+            if why_real:
+                give_up("real_limit", why_real)
+                continue
+        h = state.account.holdings.get(code6(order.symbol)) or {}
+        placed = mgr.submit(
+            symbol=order.symbol,
+            name=order.name,
+            side=order.side,
+            qty=qty,
+            limit_price=limit,
+            ref_price=ref,
+            signal_price=order.price,
+            holdings_before=int(h.get("quantity", 0)),
+            avg_before=float(h.get("avg_price") or 0) or None,
+            cycle_id=state.cycle_id,
+            reason=reason_text,
+        )
+        coids.append(placed.client_order_id)
+        trades.append(
+            {
+                "time": placed.created_at,
+                "symbol": order.symbol,
+                "name": order.name,
+                "action": order.side,
+                "quantity": qty,
+                "price": float(limit),
+                "ref_price": ref,
+                "signal_price": order.price,
+                "reason": reason_text,
+                "status": placed.status,
+                "client_order_id": placed.client_order_id,
+                "kis_order_no": placed.kis_order_no,
+                "message": placed.message,
+                "type": "auto",
+            }
+        )
+        if placed.status in (O.ACCEPTED, O.UNKNOWN):  # 접수됐거나 접수됐을 수 있음 → 일 주문 수·현금 점유
+            gate.risk["orders_today"] = risk_guard.increment_orders_today(store)
+            if order.side == "buy":
+                cash_left -= qty * limit
+            spent_real += qty * limit
+        else:
+            risk_guard.release_order_slot(store, order.symbol, order.side)
+    gate.risk["skipped"] = [_public_skip(x) for x in gate.skipped]
+    return Submission(trades, coids, session)
 
 
 # ── 8. record ─────────────────────────────────────────────────────────────
+
+
+_DECISION = {"buy": "BUY", "sell": "SELL"}
+
+
+def _decision(item: ScoredSymbol) -> str:
+    if item.error or item.action == "판단 불가":
+        return "ERROR"
+    if item.side in _DECISION:
+        return _DECISION[item.side]
+    return "HOLD" if item.action == "보유" else "NONE"
+
+
+def _candidates(scores: Scores, plan: OrderPlan | None, gate: GateResult | None, sub: Submission | None) -> list[dict]:
+    """PRD §4.9 candidates[] — 판단한 종목마다 규칙·ML·결정·수량·사이징·사유."""
+    planned = {(o.symbol, o.side): o for o in (plan.orders if plan else [])}
+    approved = {(o.symbol, o.side): o for o in (gate.approved if gate else [])}
+    skipped = {(x["symbol"], x["side"]): x for x in (gate.skipped if gate else [])}
+    traded = {(t["symbol"], t["action"]): t for t in (sub.trades if sub else []) if t.get("status") != "skipped"}
+    out = []
+    for i in scores.items:
+        key = (i.symbol, i.side)
+        p, a, sk, t = planned.get(key), approved.get(key), skipped.get(key), traded.get(key)
+        sizing = (sk or {}).get("sizing") or (a.sizing if a else None) or (p.sizing if p else None)
+        reasons = list(i.reasons[:6])
+        if a is not None:
+            reasons = list(a.reasons[:8])
+        if sk is not None:
+            reasons.append(f"생략({sk['reason']}): {sk['detail']}")
+        qty = int(t["quantity"]) if t else 0
+        out.append(
+            {
+                "symbol": i.symbol,
+                "name": i.name,
+                "price": i.price,
+                "rule": {
+                    "entry": i.entry,
+                    "exit": i.exit,
+                    "state": i.state,
+                    "score": i.score,
+                    "action": i.action,
+                    "expr_values": {k: v for k, v in (i.basis or {}).items() if v is not None},
+                },
+                "ml": i.ml,
+                "decision": _decision(i),
+                "qty": qty,
+                "sizing": sizing,
+                "order": (
+                    {
+                        "client_order_id": t.get("client_order_id"),
+                        "status": t.get("status"),
+                        "limit_price": t.get("price"),
+                    }
+                    if t
+                    else None
+                ),
+                "reasons": reasons,
+            }
+        )
+    return out
 
 
 def record(
@@ -635,26 +976,70 @@ def record(
     gate: GateResult | None = None,
     sub: Submission | None = None,
 ) -> dict:
-    """사이클 로그 저장 + 스냅샷 + 사후 일손실 점검. M0 cycle_log 와 같은 키를 쓴다."""
+    """사이클 로그 저장 + 스냅샷 + 사후 일손실 점검.
+
+    로그는 PRD §4.9 키(cycle_id·mode·spec_id·data·candidates·risk·orders·duration_ms·errors, 스키마
+    docs/schema/cycle_log.schema.json)에 M0 호환 키(time·trades·signals·settings·account)를 함께 둔다.
+    """
     s, store = ctx.settings, ctx.store
+    spec_id = None
+    if cand is not None and cand.spec is not None:
+        spec_id = f"{cand.spec.id}@{cand.spec.version}"
     log: dict = {
+        "schema_version": CYCLE_LOG_SCHEMA_VERSION,
         "cycle_id": state.cycle_id,
+        "mode": s.run_mode,
+        "spec_id": spec_id,
+        "signal_mode": ctx.signal_mode,
+        "dry_run": ctx.dry_run,
         "time": state.started_at.strftime("%Y-%m-%d %H:%M:%S"),
+        "data": {
+            "source": s.market_data_source,
+            "asof": ctx.asof.isoformat() if ctx.asof else None,
+            "symbols": 0,
+            "failed": [],
+        },
+        "candidates": [],
+        "risk": {"skipped": [], "daily_pnl_pct": None, "halt": False},
+        "orders": [],
+        "duration_ms": 0,
+        "errors": list(state.errors),
         "trades": [],
         "signals": [],
-        "dry_run": ctx.dry_run,
-        "signal_mode": ctx.signal_mode,
     }
-    if state.halted:
-        log["risk"] = {"halted": True, "reason": state.halt_reason}
-        log["note"] = "비상 정지 상태 — 주문을 내지 않습니다. `resume` 명령으로 해제하세요."
+    if state.skip_reason:
+        log["skip_reason"] = state.skip_reason
+    if state.confirm is not None:
+        log["confirm"] = {k: v for k, v in state.confirm.items() if k != "errors"}
+
+    def finish() -> dict:
+        log["duration_ms"] = int((ctx.now().astimezone(UTC) - state.started_at).total_seconds() * 1000)
         store.append_cycle(log)
         return log
+
+    if state.halted:
+        log["risk"].update(halted=True, halt=True, reason=state.halt_reason)
+        log["note"] = "비상 정지 상태 — 주문을 내지 않습니다. `resume --reason` 명령으로 해제하세요."
+        return finish()
+    if state.account_error:
+        log["note"] = state.account_error
+        log["skip_reason"] = "balance_unavailable"
+    if snap is not None and state.skip_reason == "data_not_ready":
+        log["data"].update(
+            symbols=len(snap.indicators), failed=[{"symbol": e["symbol"], "error": e["error"]} for e in snap.errors]
+        )
+        log["note"] = state.errors[-1]
+        return finish()
+    if state.account_error:
+        return finish()
     if snap is not None:
         log["signals"].extend(snap.errors)
+        log["data"]["symbols"] = len(snap.indicators)
+        log["data"]["failed"] = [{"symbol": e["symbol"], "error": e["error"]} for e in snap.errors]
     if cand is not None:
         log["settings"] = {
             "mode": s.mode,
+            "run_mode": s.run_mode,
             "signal_mode": ctx.signal_mode,
             "symbol_source": s.symbol_source,
             "market_data_source": s.market_data_source,
@@ -664,14 +1049,18 @@ def record(
             "buy_ratio": s.buy_ratio,
             "sell_ratio": s.sell_ratio,
         }
+        if ctx.live:
+            log["settings"]["position_source"] = "broker_balance"
         if cand.note:
             log["note"] = cand.note
     if gate is not None:
-        log["risk"] = gate.risk
+        log["risk"].update(gate.risk)
+        log["risk"]["daily_pnl_pct"] = gate.risk.get("day_pnl_pct")
     if gate is not None and gate.halted:
-        store.append_cycle(log)
+        log["risk"]["halt"] = True
+        finish()
         if not ctx.dry_run:
-            _halt(store, gate.halt_reason or "일손실 한도", gate.risk.get("day_pnl_pct"))
+            _halt(ctx, gate.halt_reason or "일손실 한도", gate.risk.get("day_pnl_pct"))
         return log
     if scores is not None:
         log["signals"].extend(
@@ -689,12 +1078,18 @@ def record(
             }
             for i in scores.items
         )
+        log["candidates"] = _candidates(scores, plan, gate, sub)
         if scores.ml and "settings" in log:
             log["settings"]["strategy"]["ml"] = scores.ml
     if plan is not None and plan.notes:
         log["plan_notes"] = plan.notes
     if gate is not None:
+        submitted_skips = {
+            (t["symbol"], t["action"]) for t in (sub.trades if sub else []) if t.get("status") == "skipped"
+        }
         for sk in gate.skipped:
+            if (sk["symbol"], sk["side"]) in submitted_skips:
+                continue  # submit 단계 생략은 sub.trades 에 이미 있다
             log["trades"].append(
                 {
                     "time": datetime.now(UTC).isoformat(),
@@ -703,38 +1098,57 @@ def record(
                     "action": sk["side"],
                     "quantity": 0,
                     "price": sk["price"],
-                    "reason": f"[위험관리] {sk['reason']}",
+                    "reason": f"[위험관리] {sk['detail']}",
                     "status": "skipped",
                     "type": "risk",
                 }
             )
     if sub is not None:
         log["trades"].extend(sub.trades)
+        log["orders"] = list(sub.orders)
+        if sub.session:
+            log["session"] = sub.session
     if not ctx.dry_run and cand is not None and cand.spec is not None and scores is not None:
         _update_stop_blocked(store, scores, sub)
 
-    prices = snap.prices if snap is not None else {}
-    log["account"] = store.account_summary(prices)
+    if ctx.live and state.account is not None:
+        a = state.account
+        initial = store.initial
+        log["account"] = {
+            "source": "broker",
+            "environment": a.environment,
+            "initial_capital": initial,
+            "cash_balance": round(a.cash, 2),
+            "holdings_value": round(a.holdings_value, 2),
+            "total_equity": round(a.total_eval, 2),
+            "pnl_pct": round((a.total_eval / initial - 1) * 100, 2) if initial > 0 else None,
+            "bot_positions": state.positions,
+        }
+    else:
+        prices = snap.prices if snap is not None else {}
+        log["account"] = store.account_summary(prices)
     total = log["account"]["total_equity"]
     if gate is not None:
         after = risk_guard.daily_pnl_pct(gate.start_equity, total)
-        log["risk"].update({"equity": round(total, 2), "day_pnl_pct": after})
-    store.append_cycle(log)
+        log["risk"].update({"equity": round(total, 2), "day_pnl_pct": after, "daily_pnl_pct": after})
+    finish()
     if not ctx.dry_run:
+        snapshot_risk = {k: (log.get("risk") or {}).get(k) for k in ("day_start_equity", "day_pnl_pct", "orders_today")}
+        positions = None
+        if ctx.live and state.account is not None:
+            snapshot_risk["reconcile"] = ctx.orders.reconcile(state.account)
+            positions = {
+                k: {kk: h[kk] for kk in ("quantity", "avg_price", "current_price") if kk in h}
+                for k, h in state.account.holdings.items()
+            }
         store.record_snapshot(
-            datetime.now(risk_guard.KST).date().isoformat(),
-            log["account"],
-            {k: (log.get("risk") or {}).get(k) for k in ("day_start_equity", "day_pnl_pct", "orders_today")},
+            ctx.now().astimezone(KST).date().isoformat(), log["account"], snapshot_risk, positions=positions
         )
         if gate is not None and risk_guard.daily_loss_breached(
             gate.start_equity, total, state.limits.daily_loss_limit_pct
         ):
             after = risk_guard.daily_pnl_pct(gate.start_equity, total)
-            _halt(
-                store,
-                f"일손실 한도 초과(체결 후): 당일 {after:+.2f}% ≤ -{state.limits.daily_loss_limit_pct}%",
-                after,
-            )
+            _halt(ctx, f"일손실 한도 초과(체결 후): 당일 {after:+.2f}% ≤ -{state.limits.daily_loss_limit_pct}%", after)
     return log
 
 
@@ -754,11 +1168,23 @@ def _update_stop_blocked(store: Store, scores: Scores, sub: Submission | None) -
         store.save()
 
 
-def _halt(store: Store, reason: str, day_pnl_pct: float | None) -> None:
-    risk_guard.halt(store, reason)
-    logger.warning(
-        "자동매매 비상 정지: %s (당일 %s)", reason, f"{day_pnl_pct:+.2f}%" if day_pnl_pct is not None else "-"
-    )
+def _halt(ctx: CycleContext, reason: str, day_pnl_pct: float | None) -> None:
+    """일손실 한도 → 비상정지(F-C4): kill switch + 자동매매 OFF + live 면 미체결 전량 취소 요청 + 알림."""
+    from .halt import emergency_halt
+
+    emergency_halt(ctx.store, ctx.orders, reason, source="daily_loss", day_pnl_pct=day_pnl_pct)
+
+
+def signal_asof(now: datetime, cal: KrxCalendar, data_ready=None) -> date | None:
+    """live 신호 기준일: 오늘이 거래일이고 종가 확정 시각(report_at, 기본 15:40) 이후면 오늘, 아니면 직전 거래일(F-C2)."""
+    n = now.astimezone(KST)
+    ready = data_ready or datetime.strptime("15:40", "%H:%M").time()
+    try:
+        if cal.is_trading_day(n.date()) and n.time() >= ready:
+            return n.date()
+    except ValueError:
+        return None
+    return cal.previous_trading_day(n.date())
 
 
 # ── 묶음 ──────────────────────────────────────────────────────────────────
@@ -775,6 +1201,11 @@ class Cycle:
         broker=None,
         signal_mode: str | None = None,
         models_root: Path | None = None,
+        *,
+        order_cfg: OrderConfig | None = None,
+        calendar: KrxCalendar | None = None,
+        clock: Callable[[], datetime] | None = None,
+        orders: OrderManager | None = None,
     ):
         self.settings = settings.clamped()
         if self.settings.aggressive:
@@ -787,16 +1218,47 @@ class Cycle:
             raise ValueError(f"알 수 없는 signal_mode: {self.signal_mode}")
         self.models_root = models_root
         self.last_stages: dict = {}
+        self.order_cfg = order_cfg
+        self.calendar = calendar
+        self.clock = clock
+        self.orders = orders
+        if self.orders is None and self.settings.mode == "live" and self.broker is not None:
+            self.order_cfg = self.order_cfg or OrderConfig.load(self.settings.orders_config_path)
+            self.orders = OrderManager(self.store, self.broker, self.order_cfg, clock=clock)
 
     def run_cycle(self, dry_run: bool = False) -> dict:
+        asof = None
+        if self.orders is not None:
+            self.calendar = self.calendar or load_calendar(self.settings.holidays_path)
+            cfg = self.order_cfg or self.orders.cfg
+            asof = signal_asof((self.clock or (lambda: datetime.now(UTC)))(), self.calendar, cfg.report_at)
         ctx = CycleContext(
-            self.settings, self.store, self.market, self.broker, dry_run, self.signal_mode, self.models_root
+            self.settings,
+            self.store,
+            self.market,
+            self.broker,
+            dry_run,
+            self.signal_mode,
+            self.models_root,
+            orders=self.orders,
+            calendar=self.calendar,
+            order_cfg=self.order_cfg,
+            asof=asof,
+            clock=self.clock,
         )
         st = load_state(ctx)
         self.last_stages = {"state": st}
-        if st.halted:
+        if st.halted or st.account_error:
             return record(ctx, st)
         snap = collect_data(ctx)
+        if ctx.live and len(snap.errors) * 2 > len(QUANT_STOCKS):
+            # 절반 넘는 종목의 기준일 종가가 없다 = 데이터 원천 문제(전일 종가 미확정) → 이번 사이클 주문 보류
+            st.errors.append(
+                f"기준일 {ctx.asof} 종가 미확정·조회 실패 {len(snap.errors)}/{len(QUANT_STOCKS)}종목 — 주문 보류"
+            )
+            st.skip_reason = "data_not_ready"
+            self.last_stages.update(snap=snap)
+            return record(ctx, st, snap)
         cand = build_candidates(ctx, st, snap)
         scores = score(ctx, st, snap, cand)
         plan = plan_orders(ctx, st, scores, cand)

@@ -1,0 +1,32 @@
+{
+  "_note": "주문·체결 계층 설정(PRD §4.7·§4.8·F-R2·F-O9). 시간은 KST. 값을 바꿔도 kill switch·위험 한도 로직 자체는 꺼지지 않는다.",
+  "limit": {
+    "_note": "지정가 = 주문 직전 현재가(F-D4)를 호가에 맞춘 뒤(매수 내림·매도 올림) 체결 쪽으로 n틱(매수 +n, 매도 −n). 0 이면 현재가 그대로.",
+    "buy_offset_ticks": 1,
+    "sell_offset_ticks": 1,
+    "max_requote_move_pct": 10.0
+  },
+  "confirm": {
+    "soft_deadline_sec": 60,
+    "pending_grace_sec": 30,
+    "unknown_lost_min": 10,
+    "match_window_before_sec": 60,
+    "match_window_after_min": 10,
+    "cancel_open_after_min": 30,
+    "batch_limit": 100
+  },
+  "schedule": {
+    "_note": "F-C2 일봉 운영 일정. run-day 는 order_start 까지 기다렸다 주문 → confirm_interval_sec 마다 체결 확인 → report_at 에 리포트·스냅샷.",
+    "order_start": "09:00",
+    "order_deadline": "09:05",
+    "confirm_interval_sec": 120,
+    "confirm_until": "15:30",
+    "report_at": "15:40"
+  },
+  "real_limits": {
+    "_note": "F-O9 실전(real) 안전 한도. M4 에서는 실전 주문이 코드에서 막혀 있어 실행되지 않는다(테스트만).",
+    "max_order_krw": 500000,
+    "max_daily_krw": 2000000,
+    "confirm_phrase": "실전 계좌로 실제 주문을 냅니다"
+  }
+}

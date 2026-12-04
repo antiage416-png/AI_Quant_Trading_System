@@ -99,6 +99,7 @@ class Settings:
     risk_max_position_pct: float = 30.0
     risk_max_orders_per_day: int = 20
     risk_cooldown_min: int = 30
+    risk_sector_cap_pct: float = 50.0  # 섹터 비중 상한(PRD F-R2), 0 = 끔
 
     # ── 공격 모드(분봉 단기, PRD D9: 1차 제외) ─────────────────────────
     aggressive: bool = False
@@ -118,6 +119,7 @@ class Settings:
     kis_app_secret: str = ""
     kis_account_no: str = ""  # 8자리 CANO + 2자리 상품코드
     kis_paper: bool = True  # True = 모의투자 서버(openapivts)
+    kis_real_enabled: bool = False  # 실전 전환 2중 확인의 설정 쪽(PRD F-O9). M4 에서는 켜도 real_guard 가 막는다
     kis_enforce_market_hours: bool = True
     http_timeout: float = 15.0
 
@@ -150,6 +152,7 @@ class Settings:
             risk_max_position_pct=_float("RISK_MAX_POSITION_PCT", 30.0),
             risk_max_orders_per_day=_int("RISK_MAX_ORDERS_PER_DAY", 20),
             risk_cooldown_min=_int("RISK_COOLDOWN_MIN", 30),
+            risk_sector_cap_pct=_float("RISK_SECTOR_CAP_PCT", 50.0),
             aggressive=_bool("QUANT_AGGRESSIVE_MODE", False),
             aggressive_candle_interval=_str("QUANT_AGGRESSIVE_CANDLE_INTERVAL", "5m"),
             aggressive_candle_range=_str("QUANT_AGGRESSIVE_CANDLE_RANGE", "5d"),
@@ -165,6 +168,7 @@ class Settings:
             kis_app_secret=_str("KIS_APP_SECRET", ""),
             kis_account_no=_str("KIS_ACCOUNT_NO", ""),
             kis_paper=_bool("KIS_PAPER", True),
+            kis_real_enabled=_bool("KIS_REAL_ENABLED", False),
             kis_enforce_market_hours=_bool("KIS_ENFORCE_MARKET_HOURS", True),
             http_timeout=_float("HTTP_TIMEOUT", 15.0),
         )
@@ -191,6 +195,19 @@ class Settings:
     @property
     def holidays_path(self) -> Path:
         return CONFIG_DIR / "krx_holidays.json"
+
+    @property
+    def orders_config_path(self) -> Path:
+        return CONFIG_DIR / "orders.json"
+
+    @property
+    def run_mode(self) -> str:
+        """PRD F-C1 운영 모드 이름: paper(내부 가상 체결) / mock(live + 모의 브로커) / kis_paper / kis_live."""
+        if self.mode != "live":
+            return "paper"
+        if self.broker == "mock" or not self.kis_configured():
+            return "mock"
+        return "kis_paper" if self.kis_paper else "kis_live"
 
     def kis_configured(self) -> bool:
         return bool(self.kis_app_key and self.kis_app_secret and self.kis_account_no)

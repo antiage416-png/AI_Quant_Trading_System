@@ -1,0 +1,6 @@
+{"rt_cd": "0", "msg_cd": "20310000", "msg1": "조회", "ctx_area_fk100": "", "ctx_area_nk100": "",
+ "output1": [
+  {"ord_dt": "20261204", "ord_gno_brno": "00950", "odno": "0000117057", "orgn_odno": "", "sll_buy_dvsn_cd": "02", "pdno": "005930", "prdt_name": "삼성전자", "ord_qty": "10", "ord_unpr": "71100", "ord_tmd": "090012", "tot_ccld_qty": "10", "avg_prvs": "71000", "cncl_yn": "N", "tot_ccld_amt": "710000", "rmn_qty": "0", "rjct_qty": "0", "cncl_cfrm_qty": "0"},
+  {"ord_dt": "20261204", "ord_gno_brno": "00950", "odno": "0000117058", "orgn_odno": "", "sll_buy_dvsn_cd": "01", "pdno": "000660", "prdt_name": "SK하이닉스", "ord_qty": "5", "ord_unpr": "180000", "ord_tmd": "090013", "tot_ccld_qty": "2", "avg_prvs": "180000", "cncl_yn": "N", "tot_ccld_amt": "360000", "rmn_qty": "3", "rjct_qty": "0", "cncl_cfrm_qty": "0"},
+  {"ord_dt": "20261204", "ord_gno_brno": "00950", "odno": "0000117060", "orgn_odno": "0000117058", "sll_buy_dvsn_cd": "01", "pdno": "000660", "prdt_name": "SK하이닉스", "ord_qty": "3", "ord_unpr": "0", "ord_tmd": "093500", "tot_ccld_qty": "0", "avg_prvs": "0", "cncl_yn": "Y", "tot_ccld_amt": "0", "rmn_qty": "0", "rjct_qty": "0", "cncl_cfrm_qty": "3"}
+ ]}

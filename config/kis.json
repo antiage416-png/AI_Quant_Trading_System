@@ -1,0 +1,31 @@
+{
+  "_note": "KIS Open API TR ID·호출 간격. 잔고·매수·매도·현재가·일봉 TR 은 분석노트 표(local-py broker.py @ 3459717)와 같다. 일별주문체결조회(daily_ccld)·정정취소(cancel)는 KIS 공개 문서 기준 값이며 qts 에서 아직 모의투자 호출로 확인하지 못했다(_unverified). KIS 가 신규 TR(예: 주문 VTTC0012U/VTTC0011U, 취소 VTTC0013U)로 바꾸면 여기만 고친다.",
+  "_unverified": ["daily_ccld", "cancel", "min_call_interval_sec.paper"],
+  "tr_ids": {
+    "paper": {
+      "quote": "FHKST01010100",
+      "daily": "FHKST03010100",
+      "balance": "VTTC8434R",
+      "buy": "VTTC0802U",
+      "sell": "VTTC0801U",
+      "daily_ccld": "VTTC8001R",
+      "cancel": "VTTC0803U"
+    },
+    "real": {
+      "quote": "FHKST01010100",
+      "daily": "FHKST03010100",
+      "balance": "TTTC8434R",
+      "buy": "TTTC0802U",
+      "sell": "TTTC0801U",
+      "daily_ccld": "TTTC8001R",
+      "cancel": "TTTC0803U"
+    }
+  },
+  "min_call_interval_sec": {
+    "_note": "연속 호출 사이 최소 간격(F-O9 호출 제한 준수). 모의투자는 초당 호출 한도가 실전보다 낮다.",
+    "paper": 0.55,
+    "real": 0.06
+  },
+  "rate_limit_codes": ["EGW00201"],
+  "max_pages": 10
+}

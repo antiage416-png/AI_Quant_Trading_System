@@ -20,7 +20,10 @@ qts strategy retire ma-cross-basic 1
 qts ml report ma-cross-basic             # 워크포워드 + ML off/rank/weight 비교 → runs/…/ml_compare.md
 qts ml train                             # 검증·채택 판정 → models/{model_id}/ (주 1회, --force)
 qts ml final-eval <model_id>             # 최종 평가 구간(마지막 12개월) 열기 — events 에 기록
-qts kill "사유" / resume                  # 비상 정지 / 해제
+qts run-day --mode live --broker kis      # 하루 운영: 09:00 주문 → 체결 확인 반복 → 15:40 리포트(KIS 모의)
+qts confirm --mode live                   # 열린 주문 체결 확인 1회(F-O5)
+qts orders --status UNKNOWN LOST          # 주문 상태별 조회
+qts kill --reason "사유" / resume --reason "사유"   # 비상 정지(미체결 전량 취소 요청) / 해제
 qts reset                                # 장부 초기화
 qts migrate-state data/state.json        # 구 local-py state.json → SQLite 일회성 이전
 """
@@ -36,13 +39,14 @@ from pathlib import Path
 
 from . import strategy
 from .broker import build_market_client
+from .broker import orders as O
 from .config import BASE_DIR, Settings
 from .data.market_data import MarketData, is_krx_market_open
 from .data.universe import QUANT_STOCKS, STOCK_MAP
 from .engine import cycle as cycle_mod
 from .engine.auto_trade import AutoTrader, summarize
 from .risk import risk_guard
-from .store import Store, StoreError, migrate_state_file
+from .store import Store, StoreError, migrate_state_file, queries
 
 
 def _settings_from_args(args: argparse.Namespace) -> Settings:
@@ -74,6 +78,9 @@ def _runner(args: argparse.Namespace):
     """분해 사이클(기본). 공격 모드(숨김 옵션)만 M0 AutoTrader 로 돈다(PRD D9: 1차 제외, 코드 보존)."""
     s = _settings_from_args(args)
     s.data_dir.mkdir(parents=True, exist_ok=True)
+    if s.aggressive and s.mode == "live":
+        # M0 공격 모드는 가상 체결 뒤 실주문을 내는 구 경로(결함 #4)라 주문 계층(M4)을 거치지 않는다 → live 금지
+        raise SystemExit("공격 모드는 live 에서 쓸 수 없습니다(PRD D9 1차 제외, 주문 계층 미적용).")
     if s.aggressive:
         logging.getLogger(__name__).warning("공격 모드는 1차 범위 밖입니다(PRD D9) — M0 사이클로 실행합니다.")
         return AutoTrader(s)
@@ -119,7 +126,7 @@ def cmd_cycle(args) -> int:
     else:
         summarize(cycle)
         for row in cycle.get("risk", {}).get("skipped") or []:
-            print(f"    [생략] {row['side']} {row['symbol']} — {row['reason']}")
+            print(f"    [생략] {row['side']} {row['symbol']} — {row.get('detail') or row['reason']}")
     return 0
 
 
@@ -182,22 +189,107 @@ def cmd_status(args) -> int:
             f"\n[마지막 사이클] {last['time']} — 체결 "
             f"{len([t for t in last.get('trades') or [] if t.get('status') == 'filled'])}건"
         )
+    if s.mode == "live":
+        _print_live_status(s, store)
     return 0
+
+
+def _print_live_status(s: Settings, store: Store) -> None:
+    """live: 브로커 잔고(진실 원천) + 봇 소유 범위 + 열린 주문 + 장부↔잔고 대조."""
+    print(f"\n[live {s.run_mode}] 위 [계좌]는 paper 가상 장부입니다. live 는 브로커 잔고가 기준입니다.")
+    try:
+        mgr = _order_manager(s, store)
+        acct = mgr.account()
+    except Exception as exc:  # noqa: BLE001
+        print(f"  잔고 조회 실패: {exc}")
+        return
+    print(f"  현금 {acct.cash:,.0f} / 보유평가 {acct.holdings_value:,.0f} / 총평가 {acct.total_eval:,.0f}")
+    for sym, p in mgr.bot_positions(acct).items():
+        print(
+            f"  봇 보유 {sym} {p['name']:<10} {p['quantity']:>5d}주 (봇 기록 {p['bot_qty']} / 잔고 {p['broker_qty']})"
+        )
+    rec = mgr.reconcile(acct)
+    print(
+        f"  장부↔잔고 불일치 {rec['mismatch_count']}건 {rec['mismatch'] or ''} / 봇 범위 밖 보유 {rec['outside_bot'] or '없음'}"
+    )
+    rs = queries.risk_status(store)
+    print(
+        f"  열린 주문 {rs['open_orders']}건 / 오늘 LOST {rs['lost_today']}건 / 자동매매 {'ON' if rs['auto_enabled'] else 'OFF'}"
+    )
 
 
 def cmd_orders(args) -> int:
     s = _settings_from_args(args)
     store = Store(s.db_path, s.user_id, s.initial_capital)
-    orders = store.orders(limit=args.limit)
-    if not orders:
+    status = args.status or (list(O.OPEN) if args.open else None)
+    rows = queries.orders(store, status=status, symbol=args.symbol, limit=args.limit)
+    if args.json:
+        print(json.dumps(rows, ensure_ascii=False, indent=2))
+        return 0
+    if not rows:
         print("주문 기록이 없습니다.")
         return 0
-    for o in orders:
+    for o in reversed(rows):
+        px = o["limit_price"] if o["limit_price"] is not None else o["avg_fill_price"] or 0
+        fill = f"{o['filled_qty']}/{o['qty']}"
+        slip = "" if o["slippage_pct"] is None else f" 슬리피지 {o['slippage_pct']:+.3f}%"
         print(
-            f"{o['time'][:19]} {o['status']:<8} {o['action']:<4} {o['symbol']:>10} "
-            f"{o['name']:<10} {o['quantity']:>5}주 @{o['price']:>10,.0f}  {str(o.get('reason'))[:80]}"
+            f"{o['created_at'][:19]} {o['environment']:<9} {o['status']:<16} {o['side']:<4} {o['symbol']:>10} "
+            f"{o['name']:<10} {fill:>9}주 @{px:>10,.0f} {o['fill_source'] or '':<8} "
+            f"{o['client_order_id'] or '':<25}{slip}  {(o['message'] or o['reason'])[:60]}"
         )
     return 0
+
+
+def _order_manager(s: Settings, store: Store):
+    """live 설정의 브로커로 OrderManager 를 만든다(paper 면 None)."""
+    from .broker import build_broker
+    from .broker.settings import OrderConfig
+    from .engine.execution import OrderManager
+
+    if s.mode != "live":
+        return None
+    broker = build_broker(s)
+    return OrderManager(store, broker, OrderConfig.load(s.orders_config_path))
+
+
+def cmd_confirm(args) -> int:
+    s = _settings_from_args(args)
+    store = Store(s.db_path, s.user_id, s.initial_capital)
+    mgr = _order_manager(s, store)
+    if mgr is None:
+        print("confirm 은 live 모드에서만 의미가 있습니다(--mode live). paper 는 가상 장부에서 즉시 체결됩니다.")
+        return 2
+    summary = mgr.confirm()
+    print(json.dumps(summary, ensure_ascii=False, indent=2) if args.json else _confirm_line(summary))
+    return 0 if not summary["errors"] else 1
+
+
+def _confirm_line(sm: dict) -> str:
+    return (
+        f"체결 확인: 확인 {sm['checked']} / 갱신 {sm['updated']} / 체결 {sm['filled']} / 복구 {sm['recovered']} / "
+        f"추정 {sm['inferred']} / 취소요청 {sm['cancel_requested']} / 소멸 {sm['expired']} / 모호 {sm['ambiguous']} / "
+        f"LOST {sm['lost']} / 이월 {sm['deferred']}" + (f"\n  오류: {sm['errors']}" if sm["errors"] else "")
+    )
+
+
+def cmd_run_day(args) -> int:
+    from .engine.run_day import RunDay
+
+    s = _settings_from_args(args)
+    if s.mode != "live":
+        print("run-day 는 --mode live 에서 돈다(브로커: kis = KIS 모의, mock = 키 없이 리허설).", file=sys.stderr)
+        return 2
+    if args.ignore_market_hours:
+        if s.broker != "mock":
+            print("--ignore-market-hours 는 --broker mock 리허설에서만 쓸 수 있습니다.", file=sys.stderr)
+            return 2
+        s = replace(s, kis_enforce_market_hours=False)
+    s.data_dir.mkdir(parents=True, exist_ok=True)
+    runner = RunDay(cycle_mod.Cycle(s), wait=not args.no_wait)
+    result = runner.run()
+    print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
+    return 0 if result["status"] in ("ok", "skipped") else 1
 
 
 def _spec_symbols(spec: dict | None, explicit: list[str] | None) -> list[str]:
@@ -306,18 +398,39 @@ def cmd_backtest(args) -> int:
 
 
 def cmd_kill(args) -> int:
+    """F-C4: kill switch + 자동매매 OFF + (live) 미체결 전량 취소 요청 + 알림 + events."""
+    from .engine.halt import emergency_halt
+
     s = _settings_from_args(args)
     store = Store(s.db_path, s.user_id, s.initial_capital)
-    risk_guard.halt(store, args.reason or "수동 정지")
-    print(f"비상 정지 ON — {store.risk['halt_reason']}")
+    reason = args.reason_opt or args.reason or "수동 정지"
+    mgr = None
+    try:
+        mgr = _order_manager(s, store)
+    except Exception as exc:  # 브로커를 못 만들어도 정지는 한다
+        print(f"  ! 브로커 준비 실패 — 미체결 취소 요청 없이 정지만 합니다: {exc}")
+    summary = emergency_halt(store, mgr, reason, source="cli")
+    c = summary.get("cancel") or {}
+    print(
+        f"비상 정지 ON — {reason} / 미체결 취소 요청 {c.get('requested', 0)}건, 실패 {c.get('failed', 0)}건, "
+        f"주문번호 미확인 {c.get('unresolved', 0)}건"
+    )
+    for e in summary["errors"]:
+        print(f"  ! {e}")
     return 0
 
 
 def cmd_resume(args) -> int:
+    from .engine.halt import resume
+
     s = _settings_from_args(args)
     store = Store(s.db_path, s.user_id, s.initial_capital)
-    risk_guard.resume(store)
-    print("비상 정지 해제 — 다음 사이클부터 주문합니다.")
+    reason = args.reason_opt or args.reason
+    if not reason:
+        print('해제 사유가 필요합니다: qts resume --reason "사유"', file=sys.stderr)
+        return 2
+    resume(store, reason)
+    print(f"비상 정지 해제 — {reason} / 다음 사이클부터 주문합니다.")
     return 0
 
 
@@ -754,9 +867,24 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("status", parents=[common], help="계좌·보유·위험관리 상태")
     p.set_defaults(func=cmd_status)
 
-    p = sub.add_parser("orders", parents=[common], help="주문 기록")
+    p = sub.add_parser("orders", parents=[common], help="주문 기록(상태 기계)")
     p.add_argument("--limit", type=int, default=20)
+    p.add_argument("--status", nargs="+", choices=[*O.STATUSES, "SKIPPED"], help="상태로 거르기")
+    p.add_argument(
+        "--open", action="store_true", help="열린 주문만(PENDING·ACCEPTED·PARTIALLY_FILLED·CANCEL_REQUESTED·UNKNOWN)"
+    )
+    p.add_argument("--symbol", help="종목")
+    p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_orders)
+
+    p = sub.add_parser("confirm", parents=[common], help="열린 주문 체결 확인 1회(live)")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_confirm)
+
+    p = sub.add_parser("run-day", parents=[common], help="하루 운영(live): 09:00 주문 → 체결 확인 → 15:40 리포트")
+    p.add_argument("--no-wait", action="store_true", help="시각을 기다리지 않고 바로 실행(점검용)")
+    p.add_argument("--ignore-market-hours", action="store_true", help="장 시간 검사 생략 — --broker mock 리허설 전용")
+    p.set_defaults(func=cmd_run_day)
 
     p = sub.add_parser("backtest", parents=[common], help="포트폴리오 백테스트(엔진 v2, 다음 거래일 시가 체결)")
     p.add_argument(
@@ -813,11 +941,14 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("validate", parents=[common], help="= strategy validate")
     _add_validate_args(p)
 
-    p = sub.add_parser("kill", parents=[common], help="비상 정지")
-    p.add_argument("reason", nargs="?", default="수동 정지")
+    p = sub.add_parser("kill", parents=[common], help="비상 정지(live 면 미체결 전량 취소 요청)")
+    p.add_argument("reason", nargs="?", default=None)
+    p.add_argument("--reason", dest="reason_opt", help="정지 사유")
     p.set_defaults(func=cmd_kill)
 
-    p = sub.add_parser("resume", parents=[common], help="비상 정지 해제")
+    p = sub.add_parser("resume", parents=[common], help="비상 정지 해제(사유 필수)")
+    p.add_argument("reason", nargs="?", default=None)
+    p.add_argument("--reason", dest="reason_opt", help="해제 사유")
     p.set_defaults(func=cmd_resume)
 
     p = sub.add_parser("reset", parents=[common], help="장부 초기화")

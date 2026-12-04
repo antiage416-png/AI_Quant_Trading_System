@@ -54,7 +54,7 @@ def test_orders_command(data_dir, capsys, monkeypatch):
     main(["cycle", "--mode", "paper", "--broker", "mock", "--signal-mode", "custom"])
     capsys.readouterr()
     assert main(["orders", "--limit", "5"]) == 0
-    assert "filled" in capsys.readouterr().out
+    assert "FILLED" in capsys.readouterr().out
 
 
 def test_migrate_state_command(data_dir, capsys):

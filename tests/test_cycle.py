@@ -81,18 +81,26 @@ def _run_both(tmp_path, settings_kw: dict, cycles: int, signal_mode: str):
     return m0_store, new_store, logs
 
 
+MANUAL8 = {"symbol_source": "manual", "selected_symbols": SYMBOLS[:8]}
+
+
 @pytest.mark.parametrize(
-    ("settings_kw", "mode"),
+    ("settings_kw", "cycles", "need_sell"),
     [
-        ({}, "legacy"),  # 전략 없음: 기본 지표 점수
-        ({"strategy_id": "ma-cross-basic"}, "legacy"),  # 구 local-py 스펙
-        ({"strategy_id": "momentum-breakout", "symbol_source": "manual", "selected_symbols": SYMBOLS[:8]}, "legacy"),
-        ({"risk_max_orders_per_day": 3, "risk_max_position_pct": 5.0}, "legacy"),  # 위험관리 게이트 작동
+        ({}, 25, False),  # 전략 없음: 기본 지표 점수
+        ({"strategy_id": "ma-cross-basic"}, 25, False),  # 구 local-py 스펙
+        ({"strategy_id": "momentum-breakout", **MANUAL8}, 25, False),
+        ({"risk_max_orders_per_day": 3, "risk_max_position_pct": 5.0}, 25, False),  # 위험관리 게이트 작동
+        ({"strategy_id": "ma-cross-basic", **MANUAL8}, 40, True),  # 매도 경로
+        ({"sell_ratio": 0.5, **MANUAL8}, 40, True),  # 부분 매도
     ],
+    ids=["default", "legacy-ma", "legacy-momentum-manual", "risk-limits", "ma-manual-sells", "partial-sells"],
 )
-def test_same_orders_as_m0_cycle(tmp_path, settings_kw, mode):
-    m0_store, new_store, logs = _run_both(tmp_path, settings_kw, cycles=25, signal_mode=mode)
+def test_same_orders_as_m0_cycle(tmp_path, settings_kw, cycles, need_sell):
+    m0_store, new_store, logs = _run_both(tmp_path, settings_kw, cycles=cycles, signal_mode="legacy")
     assert _orders(m0_store), "대조할 주문이 있어야 한다"
+    if need_sell:
+        assert any(o[1] == "sell" and o[4] == "filled" for o in _orders(m0_store))
     assert _orders(new_store) == _orders(m0_store)
     for a, b in logs:
         assert _trades(b) == _trades(a)

@@ -32,9 +32,6 @@ class OrderConfig:
     confirm_interval_sec: float = 120.0
     confirm_until: time = time(15, 30)
     report_at: time = time(15, 40)
-    real_max_order_krw: float = 500_000.0
-    real_max_daily_krw: float = 2_000_000.0
-    real_confirm_phrase: str = "실전 계좌로 실제 주문을 냅니다"
     raw: dict = field(default_factory=dict, compare=False, repr=False)
 
     @classmethod
@@ -42,7 +39,6 @@ class OrderConfig:
         p = Path(path) if path else CONFIG_DIR / "orders.json"
         raw = json.loads(p.read_text(encoding="utf-8"))
         lim, conf, sch = raw.get("limit", {}), raw.get("confirm", {}), raw.get("schedule", {})
-        real = raw.get("real_limits", {})
         d = cls()
         return cls(
             buy_offset_ticks=int(lim.get("buy_offset_ticks", d.buy_offset_ticks)),
@@ -60,9 +56,6 @@ class OrderConfig:
             confirm_interval_sec=float(sch.get("confirm_interval_sec", d.confirm_interval_sec)),
             confirm_until=_hhmm(sch.get("confirm_until", "15:30")),
             report_at=_hhmm(sch.get("report_at", "15:40")),
-            real_max_order_krw=float(real.get("max_order_krw", d.real_max_order_krw)),
-            real_max_daily_krw=float(real.get("max_daily_krw", d.real_max_daily_krw)),
-            real_confirm_phrase=str(real.get("confirm_phrase", d.real_confirm_phrase)),
             raw=raw,
         )
 

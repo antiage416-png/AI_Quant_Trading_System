@@ -90,6 +90,8 @@ class RunDay:
             result["cycle_errors"] = cycle_log.get("errors") or []
             if cycle_log.get("risk", {}).get("halt"):
                 result["status"] = "halted"
+            elif cycle_log.get("skip_reason"):
+                result["status"], result["reason"] = "no_orders", cycle_log["skip_reason"]
             self._say(
                 f"주문 {len(result['orders'])}건 / 생략 {len(cycle_log.get('risk', {}).get('skipped') or [])}건 / "
                 f"오류 {len(result['cycle_errors'])}건 / 기준일 {cycle_log['data'].get('asof')}"
@@ -156,7 +158,9 @@ class RunDay:
                 "initial_capital": initial,
                 "pnl_pct": round((account.total_eval / initial - 1) * 100, 2) if initial > 0 else None,
             }
-            store.record_snapshot(day, summary, {"reconcile": reconcile, "source": "run_day"}, positions=positions)
+            store.record_snapshot(
+                day, summary, {"reconcile": reconcile, "source": "run_day", "environment": mgr.env}, positions=positions
+            )
         except Exception as exc:  # noqa: BLE001
             acct_err = str(exc)
         lost = [o for o in todays if o.status == O.LOST]

@@ -24,6 +24,11 @@ def emergency_halt(
     reason = (reason or "수동 정지").strip()[:300]
     notifier = notifier or (orders.notifier if orders is not None else Notifier(store))
     summary: dict = {"reason": reason, "source": source, "day_pnl_pct": day_pnl_pct, "cancel": None, "errors": []}
+    summary["environment"] = getattr(orders, "env", None)
+    try:
+        store.refresh_risk()
+    except Exception as exc:  # noqa: BLE001
+        logger.error("위험 상태 다시 읽기 실패: %s", exc)
     try:
         store.risk["kill_switch"] = True
         store.risk["halt_reason"] = reason
@@ -58,6 +63,7 @@ def resume(store, reason: str) -> None:
     reason = (reason or "").strip()
     if not reason:
         raise ValueError("해제 사유(--reason)가 필요합니다")
+    store.refresh_risk()
     store.risk["kill_switch"] = False
     store.risk["halt_reason"] = ""
     store.risk["auto_enabled"] = True

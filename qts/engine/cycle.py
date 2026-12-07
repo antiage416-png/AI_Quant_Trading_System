@@ -30,7 +30,7 @@ from ..backtest.costs import load_costs
 from ..broker import BalanceError, BrokerError, build_broker, build_market_client, tick
 from ..broker import orders as O
 from ..broker.base import code6
-from ..broker.real_guard import check_real_order
+from ..broker.real_guard import LiveOrderBlocked
 from ..broker.settings import OrderConfig
 from ..calendar import KST, KrxCalendar, load_calendar, market_state
 from ..config import Settings
@@ -39,6 +39,7 @@ from ..data.panel import panel_from_candles
 from ..data.universe import QUANT_STOCKS, STOCK_MAP
 from ..features.formula import FormulaError, frame_from_panel
 from ..features.indicators import quant_indicators, signal_basis
+from ..live.guard import LiveGuard
 from ..report.notify import build_notifier
 from ..risk import risk_guard
 from ..risk.sizing import atr_from_candles, size_buy
@@ -192,6 +193,7 @@ class Submission:
 def load_state(ctx: CycleContext) -> LoadedState:
     """paper: 가상 장부 보유. live: 열린 주문 체결 확인 → 브로커 잔고 검증 → 봇 소유 범위 보유(F-O5·F-O7·F-O8)."""
     store = ctx.store
+    store.refresh_risk()  # 다른 프로세스의 kill·resume 반영
     started_at = ctx.now().astimezone(UTC)
     limits = risk_guard.RiskLimits.from_settings(ctx.settings, store)
     halted = limits.kill_switch or store.risk.get("auto_enabled") is False
@@ -937,7 +939,6 @@ def _submit_live(ctx: CycleContext, state: LoadedState, gate: GateResult) -> Sub
         gate.risk["skipped"] = [_public_skip(x) for x in gate.skipped]
         return Submission(trades, [], session)
     cash_left = gate.cash_available if gate.cash_available is not None else state.account.cash
-    spent_real = 0.0
     for order in gate.approved:
         reason_text = f"[{s.run_mode}] " + " | ".join(str(r) for r in order.reasons)
 
@@ -973,25 +974,32 @@ def _submit_live(ctx: CycleContext, state: LoadedState, gate: GateResult) -> Sub
                 give_up("cash", f"주문가능 현금 부족({cash_left:,.0f}원 < 지정가 {limit:,}원)")
                 continue
             qty = min(qty, cash_qty)
-        if mgr.env == "real":  # F-O9 (M4 에서는 build_broker 가 실전을 만들지 않아 도달하지 않는다)
-            why_real = check_real_order(qty * limit, spent_real, cfg)
-            if why_real:
-                give_up("real_limit", why_real)
-                continue
+        try:  # 앞 주문을 내는 사이 다른 터미널에서 kill 했을 수 있다
+            store.refresh_risk()
+        except Exception as exc:  # noqa: BLE001
+            give_up("risk_store_unavailable", f"위험 상태를 읽을 수 없음 — 주문 금지: {exc}")
+            continue
+        if store.risk.get("kill_switch") or store.risk.get("auto_enabled") is False:
+            give_up("halted", f"비상정지: {store.risk.get('halt_reason') or ''}")
+            continue
         h = state.account.holdings.get(code6(order.symbol)) or {}
-        placed = mgr.submit(
-            symbol=order.symbol,
-            name=order.name,
-            side=order.side,
-            qty=qty,
-            limit_price=limit,
-            ref_price=ref,
-            signal_price=order.price,
-            holdings_before=int(h.get("quantity", 0)),
-            avg_before=float(h.get("avg_price") or 0) or None,
-            cycle_id=state.cycle_id,
-            reason=reason_text,
-        )
+        try:
+            placed = mgr.submit(
+                symbol=order.symbol,
+                name=order.name,
+                side=order.side,
+                qty=qty,
+                limit_price=limit,
+                ref_price=ref,
+                signal_price=order.price,
+                holdings_before=int(h.get("quantity", 0)),
+                avg_before=float(h.get("avg_price") or 0) or None,
+                cycle_id=state.cycle_id,
+                reason=reason_text,
+            )
+        except LiveOrderBlocked as exc:  # 실전 한도·점검 미통과(F-O9)
+            give_up(exc.code, str(exc))
+            continue
         coids.append(placed.client_order_id)
         trades.append(
             {
@@ -1015,7 +1023,6 @@ def _submit_live(ctx: CycleContext, state: LoadedState, gate: GateResult) -> Sub
             gate.risk["orders_today"] = risk_guard.increment_orders_today(store)
             if order.side == "buy":
                 cash_left -= qty * limit
-            spent_real += qty * limit
         else:
             risk_guard.release_order_slot(store, order.symbol, order.side)
     gate.risk["skipped"] = [_public_skip(x) for x in gate.skipped]
@@ -1149,6 +1156,9 @@ def record(
         )
         log["note"] = state.errors[-1]
         return finish()
+    if state.skip_reason == "preflight_failed":
+        log["note"] = "사전 점검(preflight) 실패 — 실전 주문을 내지 않습니다."
+        return finish()
     if state.account_error:
         return finish()
     if snap is not None:
@@ -1255,6 +1265,7 @@ def record(
         snapshot_risk = {k: (log.get("risk") or {}).get(k) for k in ("day_start_equity", "day_pnl_pct", "orders_today")}
         positions = None
         if ctx.live and state.account is not None:
+            snapshot_risk["environment"] = ctx.orders.env
             snapshot_risk["reconcile"] = ctx.orders.reconcile(state.account)
             positions = {
                 k: {kk: h[kk] for kk in ("quantity", "avg_price", "current_price") if kk in h}
@@ -1350,6 +1361,9 @@ class Cycle:
                 self.order_cfg,
                 notifier=build_notifier(self.settings, self.store),
                 clock=clock,
+                live_guard=LiveGuard(
+                    self.settings, self.store, signal_mode=self.signal_mode, models_root=self.models_root
+                ),
             )
 
     def run_cycle(self, dry_run: bool = False) -> dict:
@@ -1376,6 +1390,14 @@ class Cycle:
         self.last_stages = {"state": st}
         if st.halted or st.account_error:
             return record(ctx, st)
+        if ctx.live and self.orders.env == "real" and not dry_run:  # M6: 사전 점검 실패 = 실전 사이클 거부
+            guard = self.orders.live_guard
+            failed = guard.begin(ctx.now()) if guard is not None else ["실전 안전 점검(LiveGuard) 없음"]
+            if failed:
+                st.errors.extend(f"사전 점검 실패 — {x}" for x in failed)
+                st.skip_reason = "preflight_failed"
+                self.orders.notifier.alert("preflight_failed", "실전 사이클 거부: " + " / ".join(failed))
+                return record(ctx, st)
         snap = collect_data(ctx)
         if ctx.live and len(snap.errors) * 2 > len(QUANT_STOCKS):
             # 절반 넘는 종목의 기준일 종가가 없다 = 데이터 원천 문제(전일 종가 미확정) → 이번 사이클 주문 보류

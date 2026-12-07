@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -13,10 +14,7 @@ from qts.broker.kis import KISClient, TransportError, parse_ccld_row, same_order
 from qts.broker.real_guard import (
     REAL_TRADING_UNLOCKED,
     RealTradingBlocked,
-    check_real_order,
-    confirm_real_switch,
 )
-from qts.broker.settings import OrderConfig
 from qts.config import Settings
 
 FIX = Path(__file__).parent / "fixtures" / "kis"
@@ -238,36 +236,12 @@ def test_token_cached_to_file_with_0600(tmp_path):
 
 
 # ── 실전 안전장치(F-O9): 코드·테스트만 ───────────────────────────────────
-def test_real_trading_build_lock_is_closed_in_m4():
+def test_real_trading_build_lock_is_closed():
     assert REAL_TRADING_UNLOCKED is False
-    s = Settings(
-        mode="live", kis_paper=False, kis_real_enabled=True, kis_app_key="k", kis_app_secret="s", kis_account_no=ACCOUNT
-    )
-    phrase = OrderConfig.load().real_confirm_phrase
-    with pytest.raises(RealTradingBlocked, match="차단"):
-        build_broker(s, real_confirm_phrase=phrase)  # 설정 + 확인 문구가 다 맞아도 M4 에서는 막힌다
-    with pytest.raises(BrokerError):
-        build_broker(
-            Settings(mode="live", kis_paper=False, kis_app_key="k", kis_app_secret="s", kis_account_no=ACCOUNT)
-        )
-
-
-def test_real_switch_requires_both_setting_and_phrase():
-    cfg = OrderConfig.load()
-    on = Settings(kis_real_enabled=True)
-    off = Settings(kis_real_enabled=False)
-    assert confirm_real_switch(on, cfg.real_confirm_phrase, cfg) is True
-    assert confirm_real_switch(on, "네", cfg) is False
-    assert confirm_real_switch(off, cfg.real_confirm_phrase, cfg) is False
-
-
-def test_real_amount_limits():
-    cfg = OrderConfig.load()
-    assert cfg.real_max_order_krw == 500_000 and cfg.real_max_daily_krw == 2_000_000
-    assert check_real_order(500_000, 0, cfg) is None
-    assert "1회" in check_real_order(500_001, 0, cfg)
-    assert "일 주문 총액" in check_real_order(400_000, 1_700_000, cfg)
-    assert check_real_order(0, 0, cfg)
+    s = Settings(mode="live", kis_paper=False, kis_app_key="k", kis_app_secret="s", kis_account_no=ACCOUNT)
+    for enabled in (True, False):  # 설정을 켜도 빌드 잠금이 막는다
+        with pytest.raises(RealTradingBlocked, match="차단"):
+            build_broker(replace(s, kis_real_enabled=enabled))
 
 
 def test_paper_broker_built_only_with_keys(tmp_path):

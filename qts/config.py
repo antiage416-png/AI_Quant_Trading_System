@@ -129,7 +129,7 @@ class Settings:
     kis_app_secret: str = ""
     kis_account_no: str = ""  # 8자리 CANO + 2자리 상품코드
     kis_paper: bool = True  # True = 모의투자 서버(openapivts)
-    kis_real_enabled: bool = False  # 실전 전환 2중 확인의 설정 쪽(PRD F-O9). M4 에서는 켜도 real_guard 가 막는다
+    kis_real_enabled: bool = False  # 실전 전환 확인의 설정 쪽(PRD F-O9). 절차는 docs/runbook.md
     kis_enforce_market_hours: bool = True
     http_timeout: float = 15.0
 

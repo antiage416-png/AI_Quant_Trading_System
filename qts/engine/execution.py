@@ -30,6 +30,7 @@ from datetime import UTC, datetime, timedelta
 from ..broker import orders as O
 from ..broker.base import BalanceError, BrokerError, OrderRejected, OrderUncertain, code6, validate_balance
 from ..broker.kis import same_order_no
+from ..broker.real_guard import LiveOrderBlocked
 from ..broker.settings import OrderConfig
 from ..data.universe import QUANT_STOCKS, STOCK_MAP
 from ..report.notify import Notifier
@@ -83,6 +84,7 @@ class OrderManager:
         notifier: Notifier | None = None,
         clock: Callable[[], datetime] | None = None,
         monotonic: Callable[[], float] = _time.monotonic,
+        live_guard=None,
     ):
         self.store = store
         self.broker = broker
@@ -92,6 +94,7 @@ class OrderManager:
         self.notifier = notifier or Notifier(store)
         self.clock = clock or (lambda: datetime.now(UTC))
         self.monotonic = monotonic
+        self.live_guard = live_guard  # environment=real 주문의 문지기(qts/live/guard.py). 없으면 실전 주문 금지
 
     def now(self) -> datetime:
         return self.clock().astimezone(UTC)
@@ -192,6 +195,18 @@ class OrderManager:
         reason: str = "",
         avg_before: float | None = None,
     ) -> O.Order:
+        if self.env == "real":  # F-O9: 제출 전 거부 + 기록. 문지기가 없으면 막는다
+            blocked = (
+                ("live_guard_missing", "실전 안전 점검(LiveGuard)이 연결되지 않음")
+                if self.live_guard is None
+                else self.live_guard.check_order(
+                    self.book, symbol=symbol, side=side, amount=int(qty) * float(limit_price), day=self.today()
+                )
+            )
+            if blocked:
+                code, detail = blocked
+                self.notifier.alert("live_order_blocked", f"실전 주문 거부 {side} {symbol} x{qty}: {detail}", code=code)
+                raise LiveOrderBlocked(code, detail)
         order = self.book.create_pending(
             symbol=symbol,
             name=name,

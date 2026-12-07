@@ -7,7 +7,7 @@
 """브로커 클라이언트 — 한국투자증권(KIS) Open API 직접 호출 (PRD D7: 게이트웨이 없음).
 
   모의투자: https://openapivts.koreainvestment.com:29443  (KIS_PAPER=true)
-  실전투자: https://openapi.koreainvestment.com:9443       (KIS_PAPER=false — M6 전까지 build_broker 가 차단)
+  실전투자: https://openapi.koreainvestment.com:9443       (KIS_PAPER=false — build_broker 잠금 + qts/live)
 
 접근토큰은 data/kis_token.json 에 캐시한다 — KIS 는 토큰 발급 호출 수를 제한하므로
 프로세스를 다시 띄워도 유효기간(기본 24h) 안에는 재사용한다.
@@ -83,11 +83,13 @@ class KISClient:
         config: dict | None = None,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
+        real_orders: bool = False,
     ):
         self.app_key = app_key
         self.app_secret = app_secret
         self.account_no = (account_no or "").replace("-", "")
         self.paper = paper
+        self.real_orders = real_orders  # 실전 신규 주문 허용(build_broker 만 켠다)
         self.base_url = PAPER_URL if paper else REAL_URL
         self.timeout = timeout
         self.token_path = token_path
@@ -333,6 +335,8 @@ class KISClient:
         """
         if side not in ("buy", "sell"):
             raise BrokerError(f"알 수 없는 주문 방향: {side}")
+        if not self.paper and not self.real_orders:
+            raise OrderRejected("실전 주문이 허용되지 않은 클라이언트", code="REAL_BLOCKED")
         market = str(order_type).upper() == "MARKET"
         body = {
             "CANO": self.cano,

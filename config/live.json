@@ -1,0 +1,17 @@
+{
+  "_note": "실전(KIS real) 전용 설정(PRD F-O9). 실전 한도는 이 파일에서만 바뀐다. 기본값보다 올리면 events 에 live_limits_changed 로 남는다. 절차: docs/runbook.md",
+  "limits": {
+    "max_order_krw": 500000,
+    "max_daily_krw": 2000000,
+    "max_orders_per_day": 5,
+    "max_positions": 3
+  },
+  "preflight": {
+    "min_free_mb": 500,
+    "max_clock_skew_sec": 5,
+    "ntp_servers": ["time.google.com", "time.cloudflare.com", "pool.ntp.org"]
+  },
+  "readiness": {
+    "min_days": 20
+  }
+}

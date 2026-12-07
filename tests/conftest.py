@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import socket
+import urllib.request
 
 import pytest
 
@@ -17,6 +18,26 @@ class NetworkBlocked(RuntimeError):
     pass
 
 
+REAL_TR_CALLS: list[str] = []  # 실전 TR ID(TTTC…)·실전 서버로 나가려던 호출. 하나라도 남으면 세션 실패(M6 완료 기준)
+_URLOPEN = urllib.request.urlopen
+
+
+def _guarded_urlopen(req, *args, **kwargs):
+    url = req.full_url if isinstance(req, urllib.request.Request) else str(req)
+    headers = req.header_items() if isinstance(req, urllib.request.Request) else []
+    tr = next((v for k, v in headers if k.lower() == "tr_id"), "")
+    if tr.startswith("TTTC") or "openapi.koreainvestment.com" in url:
+        REAL_TR_CALLS.append(tr or "실전 서버")
+        raise NetworkBlocked("테스트에서 KIS 실전 호출 시도")
+    return _URLOPEN(req, *args, **kwargs)
+
+
+def pytest_sessionfinish(session, exitstatus):
+    if REAL_TR_CALLS:
+        print(f"\n실전 TR 호출 시도: {REAL_TR_CALLS}")
+        session.exitstatus = 1
+
+
 @pytest.fixture(autouse=True)
 def _block_network(monkeypatch):
     def guard(*args, **kwargs):
@@ -26,3 +47,5 @@ def _block_network(monkeypatch):
     monkeypatch.setattr(socket.socket, "connect_ex", guard)
     monkeypatch.setattr(socket, "create_connection", guard)
     monkeypatch.setattr(socket, "getaddrinfo", guard)
+    monkeypatch.setattr(socket.socket, "sendto", guard)
+    monkeypatch.setattr(urllib.request, "urlopen", _guarded_urlopen)

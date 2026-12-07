@@ -27,6 +27,10 @@ qts run-day --mode live --broker kis      # 하루 운영: 09:00 주문 → 체�
 qts confirm --mode live                   # 열린 주문 체결 확인 1회(F-O5)
 qts orders --status UNKNOWN LOST          # 주문 상태별 조회
 qts kill --reason "사유" / resume --reason "사유"   # 비상 정지(미체결 전량 취소 요청) / 해제
+qts preflight                             # 실전 사전 점검(하나라도 실패하면 실전 사이클 거부)
+qts drift --from 2026-12-08 --to 2027-01-08   # 백테스트-모의 괴리 리포트
+qts live readiness / status / enable / disable   # 실전 진입 조건·전환(enable 은 사용자가 직접)
+qts orders-resolve <client_order_id> --reason "사유"   # LOST 주문을 증권사 기록으로 확인한 뒤 처리 완료로 표시
 qts reset                                # 장부 초기화
 qts migrate-state data/state.json        # 구 local-py state.json → SQLite 일회성 이전
 """
@@ -467,6 +471,105 @@ def cmd_resume(args) -> int:
         return 2
     resume(store, reason)
     print(f"비상 정지 해제 — {reason} / 다음 사이클부터 주문합니다.")
+    return 0
+
+
+def cmd_preflight(args) -> int:
+    from .live.preflight import run_preflight, table
+
+    s = _settings_from_args(args)
+    s.data_dir.mkdir(parents=True, exist_ok=True)
+    with Store(s.db_path, s.user_id, s.initial_capital) as store:
+        checks = run_preflight(s, store)
+    ok = all(c.ok for c in checks)
+    print(table(checks))
+    print(f"\n사전 점검: {'통과' if ok else '실패 — 실전 사이클은 주문하지 않습니다'}")
+    return 0 if ok else 1
+
+
+def cmd_drift(args) -> int:
+    from .live.drift import build_drift, to_markdown, write_drift
+    from .strategy.spec import SpecError, latest_approved
+
+    s = _settings_from_args(args)
+    try:
+        spec = latest_approved(s.strategy_id) if s.strategy_id else None
+        if spec is None:
+            print("approved 스펙이 필요합니다: --strategy <id> 또는 QUANT_STRATEGY_ID", file=sys.stderr)
+            return 2
+        with Store(s.db_path, s.user_id, s.initial_capital) as store:
+            d = build_drift(store, spec, s, args.start, args.end, environment=args.env)
+            path = write_drift(store, d, Path(args.out_dir) if args.out_dir else s.data_dir / "reports")
+    except (SpecError, ValueError) as exc:
+        print(f"괴리 리포트 실패: {exc}", file=sys.stderr)
+        return 1
+    print(to_markdown(d))
+    print(f"저장: {path}")
+    return 0
+
+
+def cmd_live(args) -> int:
+    from .broker.real_guard import REAL_TRADING_UNLOCKED
+    from .live import activation, readiness
+    from .live.limits import LiveConfigError, load_limits, sync_limits
+
+    s = _settings_from_args(args)
+    s.data_dir.mkdir(parents=True, exist_ok=True)
+    with Store(s.db_path, s.user_id, s.initial_capital) as store:
+        if args.live_command == "disable":
+            was = activation.disable(store)
+            print("실전 OFF" + ("" if was else " (원래 꺼져 있었음)") + " — 새 주문을 내지 않습니다.")
+            print("이미 낸 미체결 주문까지 취소하려면: qts kill --reason 사유")
+            return 0
+        try:
+            conds = readiness.evaluate(store)
+            if args.live_command == "readiness":
+                print(readiness.to_markdown(conds))
+                return 0 if readiness.passed(conds) else 1
+            limits = load_limits()
+            sync_limits(store, limits)
+        except (LiveConfigError, KeyError, ValueError) as exc:
+            print(f"실전 설정 오류: {exc}", file=sys.stderr)
+            return 1
+        if args.live_command == "status":
+            why = activation.inactive_reason(s, store)
+            print(f"실전 주문: {'꺼짐 — ' + why if why else '켜짐'}")
+            print(f"빌드 잠금: {'풀림' if REAL_TRADING_UNLOCKED else '잠김(docs/runbook.md 실전 전환 절차)'}")
+            print(f"진입 조건: {'통과' if readiness.passed(conds) else '미통과 — qts live readiness'}")
+            print(f"한도: {limits}")
+            return 0
+        print(f"실전 한도: {limits}")
+        try:
+            last4 = input("실전 계좌번호 8자리의 끝 4자리를 입력하세요: ")
+        except EOFError:
+            last4 = ""
+        failed = activation.enable(s, store, last4, ready=readiness.passed(conds))
+    if failed:
+        print("실전 전환 실패:", file=sys.stderr)
+        for f in failed:
+            print(f"  - {f}", file=sys.stderr)
+        return 1
+    print("실전 ON — 다음 사이클부터 실제 주문이 나갑니다. 끄기: qts live disable")
+    if not REAL_TRADING_UNLOCKED:
+        print("단, 코드의 빌드 잠금이 아직 걸려 있어 실전 주문은 나가지 않습니다(docs/runbook.md).")
+    return 0
+
+
+def cmd_orders_resolve(args) -> int:
+    """LOST 주문을 사람이 증권사 기록에서 확인했다고 표시한다. 상태·수량은 바꾸지 않는다."""
+    s = _settings_from_args(args)
+    reason = args.reason.strip()
+    if not reason:
+        print("확인 내용(--reason)이 필요합니다.", file=sys.stderr)
+        return 2
+    with Store(s.db_path, s.user_id, s.initial_capital) as store:
+        found = O.OrderBook(store, "").by_coid(args.client_order_id)
+        if found is None or found.status != O.LOST:
+            print("LOST 상태인 주문이 아닙니다.", file=sys.stderr)
+            return 1
+        O.OrderBook(store, found.environment).touch(found, extra={"resolved": reason[:300]})
+        store.log_event("order_resolved", {"coid": found.client_order_id, "reason": reason[:300]})
+    print(f"처리 완료 표시: {args.client_order_id}")
     return 0
 
 
@@ -1070,6 +1173,31 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("reason", nargs="?", default=None)
     p.add_argument("--reason", dest="reason_opt", help="해제 사유")
     p.set_defaults(func=cmd_resume)
+
+    p = sub.add_parser("preflight", parents=[common], help="실전 사전 점검")
+    p.set_defaults(func=cmd_preflight)
+
+    p = sub.add_parser("drift", parents=[common], help="백테스트-모의(실전) 괴리 리포트")
+    p.add_argument("--from", dest="start", required=True, help="YYYY-MM-DD")
+    p.add_argument("--to", dest="end", required=True, help="YYYY-MM-DD(종가가 확정된 날)")
+    p.add_argument("--env", choices=["paper", "real", "mock"], default="paper", help="비교할 주문(기본 paper=KIS 모의)")
+    p.add_argument("--out-dir", help="저장 위치(기본 <데이터 폴더>/reports)")
+    p.set_defaults(func=cmd_drift)
+
+    p = sub.add_parser("live", help="실전 전환: readiness / status / enable / disable")
+    lsub = p.add_subparsers(dest="live_command", required=True)
+    for name, text in (
+        ("readiness", "진입 조건 판정"),
+        ("status", "실전 활성화 상태"),
+        ("enable", "실전 켜기(3중 확인, 사용자가 직접 실행)"),
+        ("disable", "실전 즉시 끄기"),
+    ):
+        lsub.add_parser(name, parents=[common], help=text).set_defaults(func=cmd_live)
+
+    p = sub.add_parser("orders-resolve", parents=[common], help="LOST 주문을 확인 완료로 표시")
+    p.add_argument("client_order_id")
+    p.add_argument("--reason", required=True, help="증권사 기록에서 확인한 내용")
+    p.set_defaults(func=cmd_orders_resolve)
 
     p = sub.add_parser("reset", parents=[common], help="장부 초기화")
     p.add_argument("--yes", action="store_true", help="확인 없이 초기화")

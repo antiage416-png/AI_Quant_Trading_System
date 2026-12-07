@@ -99,6 +99,10 @@ class Settings:
     risk_max_position_pct: float = 30.0
     risk_max_orders_per_day: int = 20
     risk_cooldown_min: int = 30
+    risk_per_trade_pct: float = 1.0  # ATR 룰: 한 번에 잃어도 되는 자산 %(PRD F-R1, 0 = 끔). 스펙 값이 있으면 스펙 우선
+    risk_atr_mult: float = 2.0  # ATR 룰: 손절 폭 = ATR × 이 값
+    risk_var_confidence: float = 0.95  # VaR/CVaR 신뢰수준(F-R4)
+    risk_var_lookback: int = 250  # VaR 과거 거래일 수
     risk_sector_cap_pct: float = 50.0  # 섹터 비중 상한(PRD F-R2), 0 = 끔
 
     # ── 공격 모드(분봉 단기, PRD D9: 1차 제외) ─────────────────────────
@@ -122,6 +126,10 @@ class Settings:
     kis_real_enabled: bool = False  # 실전 전환 2중 확인의 설정 쪽(PRD F-O9). M4 에서는 켜도 real_guard 가 막는다
     kis_enforce_market_hours: bool = True
     http_timeout: float = 15.0
+
+    # ── 알림(선택) ─────────────────────────────────────────────────────
+    telegram_bot_token: str = ""
+    telegram_chat_id: str = ""
 
     @classmethod
     def from_env(cls, env_file: Path | None = None) -> Settings:
@@ -153,6 +161,10 @@ class Settings:
             risk_max_orders_per_day=_int("RISK_MAX_ORDERS_PER_DAY", 20),
             risk_cooldown_min=_int("RISK_COOLDOWN_MIN", 30),
             risk_sector_cap_pct=_float("RISK_SECTOR_CAP_PCT", 50.0),
+            risk_per_trade_pct=_float("RISK_PER_TRADE_PCT", 1.0),
+            risk_atr_mult=_float("RISK_ATR_MULT", 2.0),
+            risk_var_confidence=_float("RISK_VAR_CONFIDENCE", 0.95),
+            risk_var_lookback=_int("RISK_VAR_LOOKBACK", 250),
             aggressive=_bool("QUANT_AGGRESSIVE_MODE", False),
             aggressive_candle_interval=_str("QUANT_AGGRESSIVE_CANDLE_INTERVAL", "5m"),
             aggressive_candle_range=_str("QUANT_AGGRESSIVE_CANDLE_RANGE", "5d"),
@@ -171,6 +183,8 @@ class Settings:
             kis_real_enabled=_bool("KIS_REAL_ENABLED", False),
             kis_enforce_market_hours=_bool("KIS_ENFORCE_MARKET_HOURS", True),
             http_timeout=_float("HTTP_TIMEOUT", 15.0),
+            telegram_bot_token=_str("TELEGRAM_BOT_TOKEN", ""),
+            telegram_chat_id=_str("TELEGRAM_CHAT_ID", ""),
         )
 
     # ── 파생 값 ─────────────────────────────────────────────────────────
@@ -230,6 +244,6 @@ class Settings:
     def to_dict(self) -> dict:
         d = asdict(self)
         d["data_dir"] = str(self.data_dir)
-        for secret in ("kis_app_key", "kis_app_secret", "kis_account_no"):
+        for secret in ("kis_app_key", "kis_app_secret", "kis_account_no", "telegram_bot_token", "telegram_chat_id"):
             d[secret] = "***" if d[secret] else ""
         return d

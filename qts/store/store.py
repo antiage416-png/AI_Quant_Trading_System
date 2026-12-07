@@ -389,7 +389,12 @@ class Store:
         self, date: str, summary: dict, risk: dict | None = None, positions: dict | None = None
     ) -> None:
         """일별 현금·보유·평가액(같은 날은 마지막 값으로 덮어쓴다). positions 를 주면(live: 브로커 잔고) 그것을 쓴다."""
+        risk = dict(risk or {})
         with self.conn:
+            if "metrics" not in risk:  # 하루 1회 계산한 위험 지표(F-R4)를 뒤의 사이클 스냅샷이 지우지 않게
+                old = self._snapshot_risk(date)
+                if old and "metrics" in old:
+                    risk["metrics"] = old["metrics"]
             self.conn.execute(
                 "INSERT INTO snapshots (user_id, date, cash, holdings_value, total_equity, positions, risk, created_at)"
                 " VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
@@ -403,9 +408,26 @@ class Store:
                     float(summary["holdings_value"]),
                     float(summary["total_equity"]),
                     _dumps(self.positions() if positions is None else positions),
-                    _dumps(risk or {}),
+                    _dumps(risk),
                     now_iso(),
                 ),
+            )
+
+    def _snapshot_risk(self, date: str) -> dict | None:
+        r = self.conn.execute(
+            "SELECT risk FROM snapshots WHERE user_id = ? AND date = ?", (self.user_id, date)
+        ).fetchone()
+        return json.loads(r["risk"]) if r else None
+
+    def update_snapshot_risk(self, date: str, patch: dict) -> None:
+        """그날 스냅샷 risk 에 키를 더한다(잔고·시각은 그대로)."""
+        with self.conn:
+            old = self._snapshot_risk(date)
+            if old is None:
+                raise ValueError(f"스냅샷 없음: {date}")
+            self.conn.execute(
+                "UPDATE snapshots SET risk = ? WHERE user_id = ? AND date = ?",
+                (_dumps({**old, **patch}), self.user_id, date),
             )
 
     def snapshots(self) -> list[dict]:

@@ -4,7 +4,7 @@
 dict/list 를 돌려준다. 쓰기는 하지 않는다(open_readonly 는 SQLite mode=ro 로 연다).
 
   account_status(db)                 계좌 요약(live = 마지막 사이클의 브로커 잔고, paper = 가상 장부)
-  risk_status(db)                    비상정지·일손실·일 주문 수·미체결·LOST·최근 알림(VaR/CVaR·HHI 는 M5)
+  risk_status(db)                    비상정지·일손실·일 주문 수·미체결·LOST·최근 알림·위험 지표(VaR/CVaR·HHI·위험 기여도)
   recent_cycles(db, limit)           최근 사이클 로그(스키마 v1 키만, compact)
   orders(db, status, symbol, since)  주문 목록(상태 기계 대문자 상태로 통일)
   performance(db, start, end)        스냅샷 기반 수익률·MDD + 체결·슬리피지 요약
@@ -220,6 +220,13 @@ def risk_status(db) -> dict:
     alerts = db.conn.execute(
         "SELECT time, detail FROM events WHERE user_id = ? AND kind = 'alert' ORDER BY id DESC LIMIT 10", (db.user_id,)
     )
+    metrics = None
+    for r in db.conn.execute("SELECT date, risk FROM snapshots WHERE user_id = ? ORDER BY date DESC", (db.user_id,)):
+        m = json.loads(r["risk"] or "{}").get("metrics")
+        if m:
+            metrics = {"date": r["date"], **m}
+            break
+    var_keys = ("date", "asof", "confidence", "observations", "var_pct", "cvar_pct", "var_krw", "cvar_krw", "note", "missing")  # fmt: skip
     return {
         "kill_switch": bool(rs.get("kill_switch")),
         "halt_reason": rs.get("halt_reason") or "",
@@ -235,8 +242,11 @@ def risk_status(db) -> dict:
         "open_orders": len(orders(db, status=list(O.OPEN), limit=500)),
         "lost_today": len(lost_today),
         "recent_alerts": [{"time": r["time"], **json.loads(r["detail"])} for r in alerts],
-        "var_cvar": None,  # F-R4: M5
-        "hhi": None,
+        # F-R4. 손실 % 는 양수 = 손실. date = 계산한 스냅샷 날짜(오늘이 아닐 수 있다)
+        "var_cvar": {k: metrics.get(k) for k in var_keys} if metrics else None,
+        "hhi": metrics.get("hhi") if metrics else None,
+        "risk_contribution": metrics.get("risk_contribution") if metrics else None,
+        "weights": metrics.get("weights") if metrics else None,
     }
 
 

@@ -22,13 +22,14 @@ import pandas as pd
 
 from ..calendar import KrxCalendar, load_calendar
 from ..data.panel import PricePanel
-from .costs import CostSettings, fill_price, maximum_buy_quantity, trade_cost
+from ..risk.sizing import atr_series, size_buy
+from .costs import CostSettings, fill_price, trade_cost
 from .fills import HALTED, NO_OPEN
 from .metrics import equity_metrics, trade_metrics
 
 logger = logging.getLogger(__name__)
 
-ENGINE_VERSION = "qts-1"
+ENGINE_VERSION = "qts-2"  # qts-2: ATR 룰 사이징(F-R1)
 ZERO = Decimal("0")
 HUNDRED = Decimal("100")
 
@@ -52,6 +53,8 @@ class BacktestParams:
     max_position_pct: Decimal = Decimal("30")  # 종목 비중 상한(직전 종가 기준 자산 대비 %)
     max_symbols: int = 5
     stop_loss_pct: Decimal | None = None
+    risk_per_trade_pct: Decimal | None = None  # ATR 룰(F-R1). None = 쓰지 않음
+    atr_mult: Decimal = Decimal("2")
 
     @classmethod
     def from_settings(cls, settings, spec: dict | None = None) -> BacktestParams:
@@ -59,12 +62,15 @@ class BacktestParams:
         sizing = spec.get("position_sizing") or {}
         stops = spec.get("stops") or {}
         sl = stops.get("stop_loss_pct")
+        risk = sizing.get("risk_per_trade_pct", settings.risk_per_trade_pct)
         return cls(
             initial_capital=_dec(settings.initial_capital),
             per_trade_budget=_dec(settings.per_trade_budget),
             max_position_pct=_dec(settings.risk_max_position_pct),
             max_symbols=int(sizing.get("max_symbols") or 5),
             stop_loss_pct=_dec(sl) if sl not in (None, 0, "") else None,
+            risk_per_trade_pct=_dec(risk) if risk else None,
+            atr_mult=_dec(sizing.get("atr_mult") or settings.risk_atr_mult),
         )
 
     def to_dict(self) -> dict:
@@ -74,12 +80,9 @@ class BacktestParams:
             "max_position_pct": str(self.max_position_pct),
             "max_symbols": self.max_symbols,
             "stop_loss_pct": None if self.stop_loss_pct is None else str(self.stop_loss_pct),
+            "risk_per_trade_pct": None if self.risk_per_trade_pct is None else str(self.risk_per_trade_pct),
+            "atr_mult": str(self.atr_mult),
         }
-
-
-def atr_position_size(symbol: str, day: date, price: Decimal, equity: Decimal) -> int | None:
-    """ATR 1% 룰 사이징 자리(PRD F-R1). M5 에서 채운다. None 이면 이 제약을 쓰지 않는다."""
-    return None
 
 
 @dataclass
@@ -175,6 +178,10 @@ def run_backtest(
     state_ = signals.loc[idx, symbols].to_numpy()
     score_ = scores.loc[idx, symbols].to_numpy() if scores is not None else None
     scale_ = qty_scale.loc[idx, symbols].to_numpy() if qty_scale is not None else None
+    atr_ = None
+    if params.risk_per_trade_pct is not None:  # 신호일(t) 종가까지의 Wilder ATR
+        atr_df = pd.DataFrame({s: atr_series(prices.high[s], prices.low[s], prices.close[s]) for s in symbols})
+        atr_ = atr_df.loc[idx, symbols].to_numpy()
     close_dec = [[_dec(close_[i][j]) for j in range(len(symbols))] for i in range(len(days))]
 
     cash = params.initial_capital
@@ -242,14 +249,21 @@ def run_backtest(
                     orders.append({**rec, "status": "skipped", "note": "max_symbols"})
                     continue
                 price = fill_price(base, "buy", costs.slippage_rate)
-                qty = maximum_buy_quantity(min(params.per_trade_budget, cash), price, costs.commission_rate)
-                cap_qty = int(order["equity"] * params.max_position_pct / HUNDRED // price)
-                qty = min(qty, cap_qty)
-                atr_qty = atr_position_size(sym, d, price, order["equity"])
-                if atr_qty is not None:
-                    qty = min(qty, atr_qty)
-                if order.get("scale") is not None:
-                    qty = int(qty * order["scale"])
+                if params.risk_per_trade_pct is not None and order["atr"] is None:
+                    orders.append({**rec, "status": "skipped", "note": "atr_unavailable"})
+                    continue
+                qty = size_buy(
+                    price=price,
+                    equity=order["equity"],
+                    budget=params.per_trade_budget,
+                    cash=cash,
+                    max_position_pct=params.max_position_pct,
+                    risk_pct=params.risk_per_trade_pct,
+                    atr=order["atr"],
+                    atr_mult=params.atr_mult,
+                    commission_rate=costs.commission_rate,
+                    scale=order["scale"],
+                ).final
                 if qty <= 0:
                     orders.append({**rec, "status": "skipped", "note": "insufficient_cash_or_cap"})
                     continue
@@ -318,6 +332,7 @@ def run_backtest(
                 "signal_date": d,
                 "equity": prev_equity,
                 "scale": _scale(scale_, i, j),
+                "atr": _atr(atr_, i, j),
             }
             for j in candidates[: max(0, slots)]
         ]
@@ -364,6 +379,12 @@ def _scale(scale_, i: int, j: int) -> Decimal | None:
     if pd.isna(v):
         return None
     return Decimal(str(round(min(1.0, max(0.0, float(v))), 6)))
+
+
+def _atr(atr_, i: int, j: int) -> Decimal | None:
+    if atr_ is None or pd.isna(atr_[i][j]) or atr_[i][j] <= 0:
+        return None
+    return Decimal(str(round(float(atr_[i][j]), 6)))
 
 
 def _money(t: dict) -> dict:

@@ -178,7 +178,7 @@ def test_validate_saves_only_when_passed(tmp_path):
     )
     assert ok.verdict.passed and ok.saved_path == tmp_path / "st" / "lenient" / "v1.json"
     saved = S.load_spec(ok.saved_path)
-    assert saved.backtest_result.run_id == ok.run_dir.name and saved.backtest_result.engine == "qts-1"
+    assert saved.backtest_result.run_id == ok.run_dir.name and saved.backtest_result.engine == "qts-2"
     assert saved.backtest_result.verdict["passed"] is True
     assert json.loads((ok.run_dir / "config.json").read_text())["spec_checksum"]
     bad = validate_spec(

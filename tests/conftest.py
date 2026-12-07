@@ -6,6 +6,12 @@ import socket
 
 import pytest
 
+import qts.config
+
+# 사용자의 .env(실제 키·예산)가 테스트에 섞이지 않게 한다. 모듈 수준에서 Settings.from_env() 를 부르는 테스트가 있어 여기서 막는다.
+REAL_LOAD_DOTENV = qts.config._load_dotenv
+qts.config._load_dotenv = lambda path: None
+
 
 class NetworkBlocked(RuntimeError):
     pass

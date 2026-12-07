@@ -137,7 +137,7 @@ class Store:
         """장부 초기화: 보유·주문·사이클·위험 상태·스냅샷을 지우고 현금을 초기 자본으로. 감사 로그는 남긴다."""
         ts = now_iso()
         with self.conn:
-            for table in ("positions", "orders", "cycles", "risk_state", "snapshots"):
+            for table in ("positions", "orders", "cycles", "risk_state", "snapshots", "rebalance_runs"):
                 self.conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (self.user_id,))
             self.conn.execute(
                 "UPDATE cash SET initial_capital = ?, cash_balance = ?, created_at = ?, updated_at = ? WHERE user_id = ?",

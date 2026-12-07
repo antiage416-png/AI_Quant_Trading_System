@@ -1,0 +1,23 @@
+{
+  "_note": "리밸런싱 코어(PRD §4.10). capital_krw = 코어 몫 원금, 0 이면 전체 꺼짐. 사용법은 docs/ops/rebalance.md",
+  "capital_krw": 0,
+  "environments": ["mock", "paper"],
+  "_symbols_note": "예시(세 섹터에서 2개씩). 켜기 전에 직접 고르세요. qts/data/universe.py 에 있는 종목만 됩니다.",
+  "symbols": ["005930.KS", "042700.KS", "035420.KS", "018260.KS", "090430.KS", "192820.KS"],
+  "method": "erc",
+  "_method_note": "inverse_vol(역변동성) | erc(위험 기여도 균등) | min_variance(최소분산). max_weight_pct 는 min_variance 의 종목 상한.",
+  "lookback_days": 250,
+  "invest_pct": 95,
+  "max_weight_pct": 40,
+  "_band_note": "band_pct: 목표와 이 %p 이내면 그 종목은 주문하지 않는다. drift_pct: 이만큼 벌어진 종목이 있으면 제안을 만든다.",
+  "band_pct": 2.0,
+  "min_order_krw": 100000,
+  "auto_execute": false,
+  "proposal_valid_hours": 24,
+  "cooldown_days": 5,
+  "triggers": {
+    "time": "monthly",
+    "drift_pct": 5.0,
+    "cashflow_min_krw": 300000
+  }
+}

@@ -8,6 +8,7 @@ dict/list 를 돌려준다. 쓰기는 하지 않는다(open_readonly 는 SQLite 
   recent_cycles(db, limit)           최근 사이클 로그(스키마 v1 키만, compact)
   orders(db, status, symbol, since)  주문 목록(상태 기계 대문자 상태로 통일)
   performance(db, start, end)        스냅샷 기반 수익률·MDD + 체결·슬리피지 요약
+  rebalance_history(db, limit)       리밸런싱 코어 이력(before/target/after 비중 + 주문)
   strategy_info(db, strategy_id)     사용 중 전략 스펙·ML 모델 정보
 """
 
@@ -122,9 +123,9 @@ def orders(
 
 # ── 계좌 ────────────────────────────────────────────────────────────────
 def _bot_quantities(db, environment: str | None) -> dict[str, int]:
-    """봇(origin=auto)이 그 환경에서 체결한 BUY − SELL 수량(F-O8). execution.OrderManager.bot_quantities 와 같은 규칙."""
+    """봇(전략 auto + 코어 rebalance)이 그 환경에서 체결한 BUY − SELL 수량(F-O8). execution.OrderManager.bot_quantities 와 같은 규칙."""
     rows = db.conn.execute(
-        "SELECT symbol, side, filled_qty FROM orders WHERE user_id = ? AND environment = ? AND origin = 'auto'"
+        "SELECT symbol, side, filled_qty FROM orders WHERE user_id = ? AND environment = ? AND origin IN ('auto', 'rebalance')"
         " AND client_order_id IS NOT NULL AND filled_qty > 0",
         (db.user_id, environment or ""),
     )
@@ -300,6 +301,46 @@ def performance(db, start: str | None = None, end: str | None = None) -> dict:
     }
 
 
+# ── 리밸런싱 코어 (M7-A) ───────────────────────────────────────────────
+def rebalance_history(db, limit: int = 20) -> list[dict]:
+    """최근 리밸런스(최신 → 과거). before/target/after = {종목: 코어 몫 안 비중 %, "CASH": %}.
+
+    after 는 주문이 모두 끝나 체결 수량이 확정된 뒤에만 있고, 그전이나 제안 단계에서는 None 이다.
+    """
+    if not db.conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'rebalance_runs'").fetchone():
+        return []  # M7 이전 DB 를 읽기 전용으로 연 경우
+    rows = db.conn.execute(
+        "SELECT * FROM rebalance_runs WHERE user_id = ? ORDER BY id DESC LIMIT ?", (db.user_id, int(limit))
+    ).fetchall()
+    out = []
+    for r in rows:
+        placed = db.conn.execute(
+            "SELECT * FROM orders WHERE user_id = ? AND cycle_id = ? ORDER BY id", (db.user_id, f"rebalance#{r['id']}")
+        )
+        out.append(
+            {
+                k: r[k]
+                for k in (
+                    "id",
+                    "environment",
+                    "trigger",
+                    "status",
+                    "method",
+                    "capital",
+                    "nav",
+                    "max_drift_pct",
+                    "note",
+                    "created_at",
+                    "approved_at",
+                    "finished_at",
+                )
+            }  # fmt: skip
+            | {k: json.loads(r[k]) if r[k] else None for k in ("before", "target", "after")}
+            | {"proposed_orders": json.loads(r["plan"]), "orders": [_order_row(o) for o in placed]}
+        )
+    return out
+
+
 # ── 전략 ────────────────────────────────────────────────────────────────
 def strategy_info(db, strategy_id: str | None = None) -> dict:
     last = _last_cycle(db) or {}
@@ -344,6 +385,7 @@ __all__ = [
     "open_readonly",
     "orders",
     "performance",
+    "rebalance_history",
     "recent_cycles",
     "risk_status",
     "strategy_info",

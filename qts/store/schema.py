@@ -120,6 +120,33 @@ MIGRATIONS: list[tuple[int, str]] = [
         CREATE INDEX ix_orders_status ON orders (user_id, environment, status);
         """,
     ),
+    (
+        3,
+        # M7-A 리밸런싱 코어. 주문은 orders.cycle_id = 'rebalance#<id>' 로 잇는다. after 는 체결이 끝난 뒤에만 채운다.
+        """
+        CREATE TABLE rebalance_runs (
+            id            INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id       TEXT NOT NULL,
+            environment   TEXT NOT NULL,
+            trigger       TEXT NOT NULL,
+            status        TEXT NOT NULL,
+            method        TEXT NOT NULL,
+            capital       REAL NOT NULL,
+            nav           REAL NOT NULL,
+            max_drift_pct REAL NOT NULL,
+            before        TEXT NOT NULL,
+            target        TEXT NOT NULL,
+            after         TEXT,
+            plan          TEXT NOT NULL,
+            note          TEXT NOT NULL DEFAULT '',
+            created_at    TEXT NOT NULL,
+            approved_at   TEXT,
+            finished_at   TEXT,
+            updated_at    TEXT NOT NULL
+        );
+        CREATE INDEX ix_rebalance_user ON rebalance_runs (user_id, environment, status);
+        """,
+    ),
 ]
 
 LATEST_VERSION = MIGRATIONS[-1][0]

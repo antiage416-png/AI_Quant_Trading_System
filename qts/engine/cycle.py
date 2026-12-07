@@ -40,13 +40,14 @@ from ..data.universe import QUANT_STOCKS, STOCK_MAP
 from ..features.formula import FormulaError, frame_from_panel
 from ..features.indicators import quant_indicators, signal_basis
 from ..live.guard import LiveGuard
+from ..rebalance.sleeve import RebalanceConfig, build_sleeve, load_rebalance_config
 from ..report.notify import build_notifier
 from ..risk import risk_guard
 from ..risk.sizing import atr_from_candles, size_buy
 from ..store import Store
 from ..strategy import signal as spec_signal
 from ..strategy.spec import SpecError, StrategySpec, latest_approved
-from .execution import Account, OrderManager
+from .execution import STRATEGY, Account, OrderManager, slot_symbol
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +74,8 @@ class CycleContext:
     order_cfg: OrderConfig | None = None
     asof: date | None = None  # 신호 기준일(이 날 종가까지만 쓴다). None = 받은 일봉 전부
     clock: Callable[[], datetime] | None = None
+    origin: str = STRATEGY  # 주문 출처. 리밸런서는 rebalance 로 risk_gate·submit 을 같이 쓴다(M7-A)
+    core: RebalanceConfig | None = None  # 코어 몫 설정. 켜져 있으면 전략은 코어 현금을 쓰지 않는다
 
     @property
     def live(self) -> bool:
@@ -643,6 +646,7 @@ def risk_gate(ctx: CycleContext, state: LoadedState, snap: MarketSnapshot, plan:
     미리 넣는다(F-R3). 위험 상태 저장소를 쓸 수 없으면 주문하지 않는다(F-R5).
     """
     store, limits = ctx.store, state.limits
+    core_sleeve, core_error = None, None
     if ctx.live and state.account is not None:
         acct = state.account
         equity_now = acct.total_eval
@@ -651,6 +655,13 @@ def risk_gate(ctx: CycleContext, state: LoadedState, snap: MarketSnapshot, plan:
         for sym, v in exposure.items():
             position_values[sym] = position_values.get(sym, 0.0) + v
         cash_available = max(0.0, acct.cash - sum(exposure.values()))
+        if ctx.core is not None and ctx.core.active(ctx.orders.env):
+            try:
+                core_sleeve = build_sleeve(ctx.orders, ctx.core, acct, load_costs(ctx.settings.costs_path))
+                cash_available = core_sleeve.cash_for(ctx.origin, acct.cash, sum(exposure.values()))
+            except Exception as exc:  # noqa: BLE001 - 칸막이를 계산할 수 없으면 매수하지 않는다(매도는 계속)
+                core_error = f"코어 몫 계산 실패 — 매수 보류: {exc}"
+                cash_available = 0.0
     else:
         _cash, equity_now, position_values = store.equity(snap.prices)
         exposure, cash_available = {}, None
@@ -675,6 +686,11 @@ def risk_gate(ctx: CycleContext, state: LoadedState, snap: MarketSnapshot, plan:
         "limits": limits.to_dict(),
         "skipped": [],
     }
+    if core_error:
+        risk["core_error"] = core_error
+        state.errors.append(core_error)
+    if core_sleeve is not None:
+        risk["core"] = core_sleeve.to_dict()
     if exposure:
         risk["open_buy_exposure"] = {k: round(v, 2) for k, v in exposure.items()}
     if cash_available is not None:
@@ -696,6 +712,12 @@ def risk_gate(ctx: CycleContext, state: LoadedState, snap: MarketSnapshot, plan:
     skipped: list[dict] = []
     projected = orders_today
     cash_left = cash_available
+    sizing_equity, core_values = equity_now, {}
+    if (
+        core_sleeve is not None and ctx.origin == STRATEGY
+    ):  # 전략 수량은 전략 몫 자산으로, 비중 상한은 계좌 전체로도 본다
+        sizing_equity = max(0.0, equity_now - core_sleeve.nav)
+        core_values = core_sleeve.values
     commission = load_costs(ctx.settings.costs_path).commission_rate if ctx.live else 0  # paper 장부는 수수료가 없다
     paper_cash = None if ctx.live else store.cash
     for order in plan.orders:
@@ -705,7 +727,7 @@ def risk_gate(ctx: CycleContext, state: LoadedState, snap: MarketSnapshot, plan:
             continue
         qty, note = order.qty, None
         if ctx.live:
-            dup = ctx.orders.ordered_today(order.symbol, order.side)
+            dup = ctx.orders.ordered_today(order.symbol, order.side, ctx.origin)
             if dup is not None:
                 skipped.append(
                     _skip(
@@ -721,9 +743,9 @@ def risk_gate(ctx: CycleContext, state: LoadedState, snap: MarketSnapshot, plan:
                 code, detail, f_r1 = _size_order(
                     order,
                     sizing,
-                    equity_now,
+                    sizing_equity,
                     cash_left if ctx.live else paper_cash,
-                    position_values.get(order.symbol, 0.0),
+                    max(0.0, position_values.get(order.symbol, 0.0) - core_values.get(order.symbol, 0.0)),
                     limits.max_position_pct,
                     commission,
                     live=ctx.live,
@@ -764,13 +786,15 @@ def risk_gate(ctx: CycleContext, state: LoadedState, snap: MarketSnapshot, plan:
                     note = f"주문가능 현금으로 수량 {qty}→{cash_qty}주 축소"
                     qty = cash_qty
         elif ctx.live and state.account is not None:
-            qty, snote = ctx.orders.sellable(order.symbol, qty, state.account)
+            qty, snote = ctx.orders.sellable(order.symbol, qty, state.account, ctx.origin)
             sizing["sell_available"] = qty
             if qty <= 0:
                 skipped.append(_skip(order, "sell_unavailable", snote or "매도 가능 수량 없음"))
                 continue
             note = snote
-        if not ctx.dry_run and not risk_guard.acquire_order_slot(store, order.symbol, order.side, limits.cooldown_min):
+        if not ctx.dry_run and not risk_guard.acquire_order_slot(
+            store, slot_symbol(order.symbol, ctx.origin), order.side, limits.cooldown_min
+        ):
             skipped.append(
                 _skip(order, "cooldown", f"중복 주문 방지: {limits.cooldown_min}분 내 동일 종목·방향 주문 존재")
             )
@@ -933,7 +957,7 @@ def _submit_live(ctx: CycleContext, state: LoadedState, gate: GateResult) -> Sub
     session, why = market_state(ctx.now(), cal)
     if session != "open" and (s.kis_enforce_market_hours or mgr.env != "mock"):  # 장 시간 무시는 mock 리허설만
         for order in gate.approved:  # 휴장일·장외: submit 단계를 건너뛰고 사유 기록(PRD 작업 9)
-            risk_guard.release_order_slot(store, order.symbol, order.side)
+            risk_guard.release_order_slot(store, slot_symbol(order.symbol, ctx.origin), order.side)
             trades.append(_skip_trade(order, f"market_{session}", why))
             gate.skipped.append(_skip(order, f"market_{session}", why))
         gate.risk["skipped"] = [_public_skip(x) for x in gate.skipped]
@@ -943,7 +967,7 @@ def _submit_live(ctx: CycleContext, state: LoadedState, gate: GateResult) -> Sub
         reason_text = f"[{s.run_mode}] " + " | ".join(str(r) for r in order.reasons)
 
         def give_up(code: str, detail: str, order=order) -> None:
-            risk_guard.release_order_slot(store, order.symbol, order.side)
+            risk_guard.release_order_slot(store, slot_symbol(order.symbol, ctx.origin), order.side)
             trades.append(_skip_trade(order, code, detail))
             gate.skipped.append(_skip(order, code, detail))
 
@@ -996,6 +1020,7 @@ def _submit_live(ctx: CycleContext, state: LoadedState, gate: GateResult) -> Sub
                 avg_before=float(h.get("avg_price") or 0) or None,
                 cycle_id=state.cycle_id,
                 reason=reason_text,
+                origin=ctx.origin,
             )
         except LiveOrderBlocked as exc:  # 실전 한도·점검 미통과(F-O9)
             give_up(exc.code, str(exc))
@@ -1024,7 +1049,7 @@ def _submit_live(ctx: CycleContext, state: LoadedState, gate: GateResult) -> Sub
             if order.side == "buy":
                 cash_left -= qty * limit
         else:
-            risk_guard.release_order_slot(store, order.symbol, order.side)
+            risk_guard.release_order_slot(store, slot_symbol(order.symbol, ctx.origin), order.side)
     gate.risk["skipped"] = [_public_skip(x) for x in gate.skipped]
     return Submission(trades, coids, session)
 
@@ -1337,6 +1362,7 @@ class Cycle:
         calendar: KrxCalendar | None = None,
         clock: Callable[[], datetime] | None = None,
         orders: OrderManager | None = None,
+        core: RebalanceConfig | None = None,
     ):
         self.settings = settings.clamped()
         if self.settings.aggressive:
@@ -1366,6 +1392,10 @@ class Cycle:
                 ),
             )
 
+        self.core = core
+        if self.core is None and self.orders is not None:
+            self.core = load_rebalance_config()
+
     def run_cycle(self, dry_run: bool = False) -> dict:
         asof = None
         if self.orders is not None:
@@ -1385,6 +1415,7 @@ class Cycle:
             order_cfg=self.order_cfg,
             asof=asof,
             clock=self.clock,
+            core=self.core,
         )
         st = load_state(ctx)
         self.last_stages = {"state": st}

@@ -31,6 +31,7 @@ qts preflight                             # 실전 사전 점검(하나라도 �
 qts drift --from 2026-12-08 --to 2027-01-08   # 백테스트-모의 괴리 리포트
 qts live readiness / status / enable / disable   # 실전 진입 조건·전환(enable 은 사용자가 직접)
 qts orders-resolve <client_order_id> --reason "사유"   # LOST 주문을 증권사 기록으로 확인한 뒤 처리 완료로 표시
+qts rebalance status / propose / approve <번호> / reject <번호> / step / history   # 코어 몫 리밸런싱(--mode live)
 qts reset                                # 장부 초기화
 qts migrate-state data/state.json        # 구 local-py state.json → SQLite 일회성 이전
 """
@@ -212,10 +213,12 @@ def _print_live_status(s: Settings, store: Store) -> None:
         print(f"  잔고 조회 실패: {exc}")
         return
     print(f"  현금 {acct.cash:,.0f} / 보유평가 {acct.holdings_value:,.0f} / 총평가 {acct.total_eval:,.0f}")
-    for sym, p in mgr.bot_positions(acct).items():
-        print(
-            f"  봇 보유 {sym} {p['name']:<10} {p['quantity']:>5d}주 (봇 기록 {p['bot_qty']} / 잔고 {p['broker_qty']})"
-        )
+    for label, origin in (("봇", "auto"), ("코어", "rebalance")):
+        for sym, p in mgr.bot_positions(acct, origin).items():
+            print(
+                f"  {label} 보유 {sym} {p['name']:<10} {p['quantity']:>5d}주 "
+                f"({label} 기록 {p['bot_qty']} / 잔고 {p['broker_qty']})"
+            )
     rec = mgr.reconcile(acct)
     print(
         f"  장부↔잔고 불일치 {rec['mismatch_count']}건 {rec['mismatch'] or ''} / 봇 범위 밖 보유 {rec['outside_bot'] or '없음'}"
@@ -552,6 +555,47 @@ def cmd_live(args) -> int:
     print("실전 ON — 다음 사이클부터 실제 주문이 나갑니다. 끄기: qts live disable")
     if not REAL_TRADING_UNLOCKED:
         print("단, 코드의 빌드 잠금이 아직 걸려 있어 실전 주문은 나가지 않습니다(docs/runbook.md).")
+    return 0
+
+
+def cmd_rebalance(args) -> int:
+    from .broker import BrokerError
+    from .rebalance.service import RebalanceError, Rebalancer, max_drift
+
+    s = _settings_from_args(args)
+    s.data_dir.mkdir(parents=True, exist_ok=True)
+    if args.rebalance_command == "history":
+        with Store(s.db_path, s.user_id, s.initial_capital) as store:
+            print(json.dumps(queries.rebalance_history(store, args.limit), ensure_ascii=False, indent=2))
+        return 0
+    try:
+        reb = Rebalancer(cycle_mod.Cycle(s))
+        if args.rebalance_command == "status":
+            targets, snap = reb.targets(), reb.snapshot()
+            print(
+                f"[{reb.env}] 코어 원금 {snap.sleeve.capital:,.0f} / 자산 {snap.nav:,.0f} / 현금 {snap.sleeve.cash:,.0f} "
+                f"/ 방식 {reb.cfg.method} / 최대 이탈 {max_drift(snap, targets):.2f}%p"
+            )
+            for sym in sorted({*targets, *snap.held}):
+                print(
+                    f"  {sym:<10} {snap.held.get(sym, 0):>5d}주 현재 {snap.weight(sym):6.2f}% 목표 {targets.get(sym, 0):6.2f}%"
+                )
+            run = reb.active() or reb.pending()
+            print(f"  #{run['id']} {run['status']}" if run else "  진행 중인 제안 없음")
+            return 0
+        if args.rebalance_command == "propose":
+            out = reb.propose()
+        elif args.rebalance_command == "approve":
+            out = reb.approve(args.run_id)
+        elif args.rebalance_command == "reject":
+            out = reb.reject(args.run_id)
+        else:
+            print(_confirm_line(reb.orders.confirm()))
+            out = reb.advance() or {"status": "진행 중인 리밸런스 없음"}
+    except (RebalanceError, BrokerError, ValueError) as exc:
+        print(f"리밸런싱: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(out, ensure_ascii=False, indent=2))
     return 0
 
 
@@ -1193,6 +1237,23 @@ def build_parser() -> argparse.ArgumentParser:
         ("disable", "실전 즉시 끄기"),
     ):
         lsub.add_parser(name, parents=[common], help=text).set_defaults(func=cmd_live)
+
+    p = sub.add_parser("rebalance", help="코어 몫 리밸런싱: status / propose / approve / reject / step / history")
+    rsub = p.add_subparsers(dest="rebalance_command", required=True)
+    for name, text in (
+        ("status", "현재 비중과 목표 비중"),
+        ("propose", "지금 제안 만들기(주문은 내지 않음)"),
+        ("approve", "제안 승인 → 주문"),
+        ("reject", "제안 거절"),
+        ("step", "체결 확인 후 다음 단계(매도 → 매수 → 마감)"),
+        ("history", "이력(JSON)"),
+    ):
+        rp = rsub.add_parser(name, parents=[common], help=text)
+        if name in ("approve", "reject"):
+            rp.add_argument("run_id", type=int)
+        if name == "history":
+            rp.add_argument("--limit", type=int, default=20)
+        rp.set_defaults(func=cmd_rebalance)
 
     p = sub.add_parser("orders-resolve", parents=[common], help="LOST 주문을 확인 완료로 표시")
     p.add_argument("client_order_id")

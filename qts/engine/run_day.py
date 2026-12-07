@@ -97,10 +97,13 @@ class RunDay:
                 f"오류 {len(result['cycle_errors'])}건 / 기준일 {cycle_log['data'].get('asof')}"
             )
 
-        # 3. 체결 확인 반복
+        # 3. 체결 확인 반복(리밸런싱 코어를 켰으면 제안·승인 대기·매도 뒤 매수도 여기서 진행)
+        reb = self._rebalancer()
+        if reb is not None and result["status"] == "ok" and cycle_log is not None:
+            result["rebalance"] = self._rebalance(reb.check)
         while True:
-            open_rows = self.orders.book.list(O.OPEN)
-            if not open_rows:
+            waiting = reb is not None and (reb.active() or reb.pending())
+            if not self.orders.book.list(O.OPEN) and not waiting:
                 break
             if not self.wait or self.now().time() >= until_t:
                 break
@@ -111,11 +114,15 @@ class RunDay:
                 f"체결 확인: 확인 {summary['checked']} / 갱신 {summary['updated']} / 체결 {summary['filled']} / "
                 f"취소요청 {summary['cancel_requested']} / LOST {summary['lost']}"
             )
+            if reb is not None:
+                self._rebalance(reb.advance)
 
         # 4. 15:40 리포트·스냅샷
         self._wait_until(self.cfg.report_at)
         final = self.orders.confirm()
         result["confirms"].append({k: v for k, v in final.items() if k != "slippage_pct"})
+        if reb is not None:
+            self._rebalance(reb.advance)
         report = self.daily_report(day.isoformat(), cycle_log)
         result.update(report=str(report["path"]), reconcile=report["reconcile"], lost=report["lost"])
         if report["reconcile"] is None:
@@ -123,6 +130,28 @@ class RunDay:
         result["daily_report"] = self._final_report(day.isoformat())
         store.log_event("run_day", {k: v for k, v in result.items() if k != "confirms"})
         return result
+
+    def _rebalancer(self):
+        core = self.cycle.core
+        if core is None or not core.active(self.orders.env):
+            return None
+        from ..rebalance.service import Rebalancer
+
+        return Rebalancer(self.cycle, core)
+
+    def _rebalance(self, step: Callable[[], dict | None]) -> dict | None:
+        """코어 쪽 오류가 전략의 체결 확인·리포트를 멈추지 않게 한다."""
+        try:
+            out = step()
+        except Exception as exc:  # noqa: BLE001
+            self._say(f"리밸런싱 오류: {exc}")
+            self.orders.notifier.alert("rebalance_error", f"리밸런싱 오류: {exc}")
+            return {"error": str(exc)}
+        if out:
+            self._say(
+                f"리밸런싱: #{out.get('run_id') or out.get('id') or '-'} {out.get('status') or out.get('reason')}"
+            )
+        return out
 
     def _final_report(self, day: str) -> str | None:
         """위험 지표(F-R4) → reports/YYYY-MM-DD.md → 일일 요약 알림. 실패해도 하루 운영 결과는 남긴다."""

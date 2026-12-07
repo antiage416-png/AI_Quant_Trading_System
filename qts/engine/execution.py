@@ -40,6 +40,16 @@ logger = logging.getLogger(__name__)
 SYMBOL_OF_CODE = {code6(s["symbol"]): s["symbol"] for s in QUANT_STOCKS}
 
 
+# 봇이 낸 주문의 출처: 전략 매매 / 리밸런싱 코어(M7-A). 둘 다 봇 소유지만 서로의 몫은 팔지 않는다.
+STRATEGY, REBALANCE = "auto", "rebalance"
+BOT_ORIGINS = (STRATEGY, REBALANCE)
+
+
+def slot_symbol(symbol: str, origin: str) -> str:
+    """쿨다운 슬롯 이름. 코어 주문이 전략의 손절 슬롯을 막거나 풀지 않게 나눈다."""
+    return symbol if origin == STRATEGY else f"{origin}:{symbol}"
+
+
 def symbol_of(code: str) -> str:
     return SYMBOL_OF_CODE.get(code, code)
 
@@ -109,20 +119,24 @@ class OrderManager:
         return Account(float(raw["cash"]), float(raw["total_eval"]), holdings, self.env, raw)
 
     # ── 봇 소유 범위·예약 (F-O8, F-R3) ─────────────────────────────────
-    def bot_quantities(self) -> dict[str, int]:
-        """봇(origin=auto)이 이 환경에서 체결한 BUY − SELL 수량(종목별). 체결 확인된 수량만(F-O7)."""
+    def bot_quantities(self, origin: str | None = None) -> dict[str, int]:
+        """봇이 이 환경에서 체결한 BUY − SELL 수량(종목별). 체결 확인된 수량만(F-O7). origin 을 주면 그 몫만."""
         qty: dict[str, int] = {}
         for o in self.book.list():
-            if o.origin != "auto" or o.filled_qty <= 0:
+            if o.origin not in (BOT_ORIGINS if origin is None else (origin,)) or o.filled_qty <= 0:
                 continue
             qty[o.symbol] = qty.get(o.symbol, 0) + (o.filled_qty if o.side == "buy" else -o.filled_qty)
         return {s: q for s, q in qty.items() if q != 0}
 
-    def bot_positions(self, account: Account) -> dict[str, dict]:
-        """자동 매매 대상 보유 = 봇 체결 수량 ∩ 실제 보유(작은 쪽). 사용자가 직접 산 종목·수량은 넣지 않는다."""
+    def bot_positions(self, account: Account, origin: str = STRATEGY) -> dict[str, dict]:
+        """그 출처 몫의 보유 = 봇 체결 수량 ∩ 실제 보유(작은 쪽). 사용자가 직접 산 종목·수량은 넣지 않는다.
+
+        전략과 코어가 같은 종목을 가졌는데 실제 보유가 모자라면 전략 몫을 먼저 채운다.
+        """
         out: dict[str, dict] = {}
-        for symbol, q in self.bot_quantities().items():
-            held = account.qty(symbol)
+        strategy = self.bot_quantities(STRATEGY) if origin != STRATEGY else {}
+        for symbol, q in self.bot_quantities(origin).items():
+            held = account.qty(symbol) - max(0, strategy.get(symbol, 0))
             n = min(q, held)
             if n <= 0:
                 continue
@@ -133,48 +147,52 @@ class OrderManager:
                 "avg_price": float(h.get("avg_price") or 0),
                 "current_price": float(h.get("current_price") or 0),
                 "bot_qty": int(q),
-                "broker_qty": int(held),
+                "broker_qty": account.qty(symbol),
             }
         return out
 
     def _is_today(self, o: O.Order) -> bool:
         return o.day == self.today()
 
-    def open_buy_exposure(self) -> dict[str, float]:
+    def open_buy_exposure(self, origin: str | None = None) -> dict[str, float]:
         """미체결 매수 금액(잔여 × 지정가) — 비중·현금 계산에 미리 포함(F-R3). 오늘 LOST 도 넣는다(체결됐을 수 있음)."""
         out: dict[str, float] = {}
         for o in self.book.list((*O.OPEN, O.LOST), side="buy"):
-            if o.status == O.LOST and not self._is_today(o):
+            if (o.status == O.LOST and not self._is_today(o)) or (origin and o.origin != origin):
                 continue
             px = float(o.limit_price or o.ref_price or 0)
             if o.remaining and px:
                 out[o.symbol] = out.get(o.symbol, 0.0) + o.remaining * px
         return out
 
-    def sell_reserved(self, symbol: str) -> int:
+    def sell_reserved(self, symbol: str, origin: str | None = None) -> int:
         """미확정 매도 예약 수량(열린 매도 + 오늘 LOST 매도의 잔여)."""
         total = 0
         for o in self.book.list(O.SELL_RESERVING, side="sell", symbol=symbol):
-            if o.status == O.LOST and not self._is_today(o):
+            if (o.status == O.LOST and not self._is_today(o)) or (origin and o.origin != origin):
                 continue
             total += o.remaining
         return total
 
-    def ordered_today(self, symbol: str, side: str) -> O.Order | None:
-        """오늘 같은 종목·방향으로 살아 있거나(열림·LOST) 체결된 주문. 일봉 전략은 하루 한 번만 낸다(F-C2)."""
+    def ordered_today(self, symbol: str, side: str, origin: str = STRATEGY) -> O.Order | None:
+        """오늘 같은 종목·방향으로 살아 있거나(열림·LOST) 체결된 주문. 일봉 전략은 하루 한 번만 낸다(F-C2).
+
+        체결이 끝난 다른 출처의 주문은 막지 않는다(코어가 판 날에도 전략 손절은 나가야 한다).
+        """
         for o in self.book.list(side=side, symbol=symbol):
-            if self._is_today(o) and (o.status in (*O.OPEN, O.LOST) or o.filled_qty > 0):
+            if self._is_today(o) and (o.status in (*O.OPEN, O.LOST) or (o.filled_qty > 0 and o.origin == origin)):
                 return o
         return None
 
-    def sellable(self, symbol: str, requested: int, account: Account) -> tuple[int, str | None]:
+    def sellable(self, symbol: str, requested: int, account: Account, origin: str = STRATEGY) -> tuple[int, str | None]:
         h = account.holdings.get(code6(symbol)) or {}
         held = int(h.get("quantity", 0))
         if held <= 0:
             return 0, "실제 보유수량 없음 — 매도 생략"
-        bot = self.bot_quantities().get(symbol, 0)
+        bot = int((self.bot_positions(account, origin).get(symbol) or {}).get("quantity", 0))
         reserved = self.sell_reserved(symbol)
-        avail = max(0, min(held, int(h.get("sellable_qty", held)), bot) - reserved)
+        free = min(held, int(h.get("sellable_qty", held))) - reserved
+        avail = max(0, min(free, bot - self.sell_reserved(symbol, origin)))
         qty = min(int(requested), avail)
         note = f"보유 {held}주 / 봇 소유 {bot}주 / 미확정 매도 {reserved}주 / 허용 {qty}주"
         return qty, (note if qty < requested else None)
@@ -194,6 +212,7 @@ class OrderManager:
         cycle_id: str | None,
         reason: str = "",
         avg_before: float | None = None,
+        origin: str = STRATEGY,
     ) -> O.Order:
         if self.env == "real":  # F-O9: 제출 전 거부 + 기록. 문지기가 없으면 막는다
             blocked = (
@@ -218,6 +237,7 @@ class OrderManager:
             holdings_before=holdings_before,
             cycle_id=cycle_id,
             reason=reason,
+            origin=origin,
             now=self.now(),
             extra={"avg_before": avg_before} if avg_before else None,
         )
@@ -548,7 +568,7 @@ class OrderManager:
             from ..risk import risk_guard
 
             try:
-                risk_guard.release_order_slot(self.store, order.symbol, order.side)
+                risk_guard.release_order_slot(self.store, slot_symbol(order.symbol, order.origin), order.side)
             except Exception as exc:  # noqa: BLE001
                 logger.error("쿨다운 슬롯 반환 실패 %s: %s", order.client_order_id, exc)
 
@@ -627,4 +647,13 @@ class OrderManager:
         return {"mismatch": mismatch, "mismatch_count": len(mismatch), "outside_bot": outside}
 
 
-__all__ = ["Account", "OrderManager", "slippage_pct", "symbol_of"]
+__all__ = [
+    "BOT_ORIGINS",
+    "REBALANCE",
+    "STRATEGY",
+    "Account",
+    "OrderManager",
+    "slippage_pct",
+    "slot_symbol",
+    "symbol_of",
+]

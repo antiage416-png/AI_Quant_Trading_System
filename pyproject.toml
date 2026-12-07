@@ -12,6 +12,7 @@ dependencies = [
     "numpy>=1.26",
     "pydantic>=2.6",
     "lightgbm>=4.3",
+    "scipy>=1.11",
 ]
 
 [project.optional-dependencies]

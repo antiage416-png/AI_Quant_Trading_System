@@ -24,7 +24,7 @@ from ..backtest.engine import BacktestParams, DataMissingError, _dec, run_backte
 from ..broker import orders as O
 from ..calendar import load_calendar, to_date
 from ..data.universe import STOCK_MAP
-from ..engine.execution import slippage_pct
+from ..engine.execution import REBALANCE, slippage_pct
 from ..strategy.signal import build_spec_signals
 
 
@@ -57,7 +57,10 @@ def build_drift(store, spec, settings, start, end, *, environment: str, inputs: 
     notes: list[str] = []
     costs = load_costs(settings.costs_path)
     book = O.OrderBook(store, environment)
-    actual = [o for o in book.list() if s <= to_date(o.day) <= e]
+    period = [o for o in book.list() if s <= to_date(o.day) <= e]
+    actual = [o for o in period if o.origin != REBALANCE]  # 코어 주문은 스펙 백테스트와 비교할 대상이 아니다
+    if len(actual) < len(period):
+        notes.append("기간에 리밸런싱 코어 주문이 있음 — 주문 비교에서는 뺐지만 실제 수익률에는 코어 몫이 섞여 있다")
     symbols = list(dict.fromkeys([*spec.universe, *(o.symbol for o in actual if o.symbol in STOCK_MAP)]))
     cal = inputs[1] if inputs else load_calendar(settings.holidays_path)
     b_start = cal.previous_trading_day(s) or s  # 첫날 시가에 체결될 신호는 그 전 거래일 종가에서 나온다

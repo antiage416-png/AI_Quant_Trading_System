@@ -1,9 +1,9 @@
 {
   "_note": "리밸런싱 코어(PRD §4.10). capital_krw = 코어 몫 원금, 0 이면 전체 꺼짐. 사용법은 docs/ops/rebalance.md",
-  "capital_krw": 0,
+  "capital_krw": 5000000,
   "environments": ["mock", "paper"],
-  "_symbols_note": "예시(세 섹터에서 2개씩). 켜기 전에 직접 고르세요. qts/data/universe.py 에 있는 종목만 됩니다.",
-  "symbols": ["005930.KS", "042700.KS", "035420.KS", "018260.KS", "090430.KS", "192820.KS"],
+  "_symbols_note": "삼성전자·한미반도체·NAVER·카카오·아모레퍼시픽·LG생활건강(세 섹터에서 2개씩). qts/data/universe.py 에 있는 종목만 됩니다.",
+  "symbols": ["005930.KS", "042700.KS", "035420.KS", "035720.KS", "090430.KS", "051900.KS"],
   "method": "erc",
   "_method_note": "inverse_vol(역변동성) | erc(위험 기여도 균등) | min_variance(최소분산). max_weight_pct 는 min_variance 의 종목 상한.",
   "lookback_days": 250,

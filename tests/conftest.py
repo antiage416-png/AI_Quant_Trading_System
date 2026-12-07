@@ -8,10 +8,16 @@ import urllib.request
 import pytest
 
 import qts.config
+import qts.engine.cycle
+from qts.rebalance.sleeve import RebalanceConfig
 
 # 사용자의 .env(실제 키·예산)가 테스트에 섞이지 않게 한다. 모듈 수준에서 Settings.from_env() 를 부르는 테스트가 있어 여기서 막는다.
 REAL_LOAD_DOTENV = qts.config._load_dotenv
 qts.config._load_dotenv = lambda path: None
+
+
+# 사용자의 config/rebalance.json(코어 원금)도 테스트에 섞이지 않게 한다. 코어가 필요한 테스트는 cycle.core 를 직접 넣는다.
+qts.engine.cycle.load_rebalance_config = RebalanceConfig
 
 
 class NetworkBlocked(RuntimeError):

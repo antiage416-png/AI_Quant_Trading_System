@@ -97,8 +97,13 @@ def test_non_convergence_raises(monkeypatch):
 
 
 # ── 설정 ─────────────────────────────────────────────────────────────────
-def test_default_config_is_off():
+def test_shipped_config_is_valid_and_needs_approval():
     cfg = load_rebalance_config()
+    assert cfg.auto_execute is False and not cfg.active("real")
+
+
+def test_default_config_is_off():
+    cfg = RebalanceConfig()
     assert cfg.capital_krw == 0 and cfg.auto_execute is False
     assert not any(cfg.active(e) for e in ("mock", "paper", "real"))
 
@@ -438,7 +443,7 @@ def test_strategy_does_not_spend_core_cash(tmp_path):
 
 def test_core_off_leaves_strategy_unchanged(tmp_path):
     clock, market, broker, reb = _reb(tmp_path / "a")
-    reb.cycle.core = load_rebalance_config()
+    reb.cycle.core = RebalanceConfig()
     log = reb.cycle.run_cycle()
     assert "core" not in log["risk"] and log["risk"]["cash_available"] == pytest.approx(10_000_000)
 

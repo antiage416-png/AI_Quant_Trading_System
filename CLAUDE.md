@@ -39,3 +39,32 @@ git clone https://github.com/antiage416-png/ai-quant-learning.git && git -C ai-q
 3. PRD와 달라진 점과 이유
 4. 발견한 원본 코드 결함(분석노트에 없던 것)
 5. 다음 단계로 넘기는 할 일·위험
+
+## 챗봇(qchat)
+
+출처: `docs/prompts/챗봇/프롬프트-00-공통.md` — 챗봇 공통 지침 (레포 `CLAUDE.md`에 이어 붙여 사용)
+
+> 사용법: 챗봇은 트레이딩과 **같은 레포 `qts`** 안의 별도 패키지 `qchat/`으로 만든다(투자 비서 도구가 `qts.store.queries`를 직접 import하기 위해). B0을 시작할 때 이 내용을 `CLAUDE.md` 끝에 "## 챗봇(qchat)" 절로 붙이고, `PRD-챗봇.md`를 `docs/PRD-챗봇.md`로 넣는다. 트레이딩 공통 지침(개발 규칙·안전 규칙·보고 형식)은 그대로 적용된다.
+
+### 프로젝트
+- 설계 기준: `docs/PRD-챗봇.md` — 요구사항 절 번호와 결정(C1~C8)을 따른다. 다르게 해야 하면 먼저 멈추고 보고.
+- 구조: 엔진 1개(`qchat/engine/`) + 도구 세트 2개(`qchat/tools/advisor/`, `qchat/tools/finance/`) + RAG(`qchat/rag/`) + 평가(`qchat/eval/`) + 화면(`qchat/ui/` Streamlit).
+- 저장: `data/chat.db`(SQLite, 트레이딩 DB와 별도), Qdrant 로컬 모드 `data/qdrant/`. 트레이딩 DB는 **읽기 전용 연결**(`mode=ro`)로만 연다.
+
+### 참고 레포 (추가로 받기)
+```bash
+cd refs
+git clone https://github.com/edumgt/domain-rag-lab.git && git -C domain-rag-lab checkout 85b2959
+```
+- lumina-invest·domain-rag-lab 모두 `refs/`에서 읽기만. 경로가 프롬프트와 다르면 `find refs/<레포> -name "<파일명>"`으로 찾는다.
+
+### 챗봇 개발 규칙
+- LLM 호출은 반드시 `LLMClient`를 거친다. **테스트는 실제 LLM을 부르지 않는다**: `FakeLLMClient`(정해진 tool_use/텍스트를 순서대로 반환)로 루프·도구·출력 검사를 테스트한다. 실제 API 호출은 `pytest -m live`로 분리하고 기본 실행에서 제외.
+- API 키는 `.env`(`ANTHROPIC_API_KEY` 등), 커밋 금지, 로그 마스킹.
+- 신원 정보(user_id, session_id, bot, domain)는 **도구 스키마에 넣지 않는다.** 서버 컨텍스트로만 주입한다.
+- 도구 출력은 `{"data": …, "summary": "한 문장", "source": {...}, "asof": "…"}` 형식 고정.
+- 사용자에게 개별 종목 매수·매도를 권하는 문장을 만들지 않는다. 출력 검사 규칙을 테스트로 고정한다.
+- 임베딩 모델(bge-m3 등) 다운로드는 처음 한 번만. 테스트는 작은 가짜 임베딩(결정적 해시 벡터)을 **테스트 전용으로만** 쓰고, 운영 코드 기본값으로 두지 않는다.
+
+### 단계 종료 보고
+`docs/progress/B{n}.md` — 트레이딩과 같은 5항목 + 이번 단계에서 쓴 LLM 토큰·비용(실제 호출을 했다면).

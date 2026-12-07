@@ -1,0 +1,68 @@
+{
+  "id": "keltner-breakout",
+  "version": 0,
+  "checksum": "83e7caa4be40d5a3",
+  "status": "draft",
+  "name": "켈트너 채널 돌파",
+  "description": "EMA20 + 2×ATR10 위로 돌파하면 매수, EMA20 아래면 매도.",
+  "source": "Keltner Channel (Raschke 20/10/2)",
+  "universe": [
+    "005930.KS",
+    "000660.KS",
+    "042700.KS",
+    "000990.KS",
+    "108320.KS",
+    "014680.KS",
+    "058470.KQ",
+    "039030.KQ",
+    "403870.KQ",
+    "240810.KQ",
+    "036930.KQ",
+    "357780.KQ",
+    "035420.KS",
+    "035720.KS",
+    "018260.KS",
+    "064400.KS",
+    "259960.KS",
+    "036570.KS",
+    "307950.KS",
+    "293490.KQ",
+    "263750.KQ",
+    "090430.KS",
+    "051900.KS",
+    "192820.KS",
+    "161890.KS",
+    "278470.KS",
+    "257720.KQ",
+    "237880.KQ",
+    "018290.KQ",
+    "241710.KQ"
+  ],
+  "entry": "close > ema(close, 20) + 2 * atr(10)",
+  "exit": "close < ema(close, 20)",
+  "indicator": "(close - ema(close, 20)) / atr(10)",
+  "params": {},
+  "ml": {
+    "enabled": false,
+    "model_id": null,
+    "use": "rank"
+  },
+  "position_sizing": {
+    "max_symbols": 5,
+    "risk_per_trade_pct": 1.0,
+    "atr_mult": 2.0
+  },
+  "stops": {
+    "take_profit_pct": null,
+    "stop_loss_pct": null
+  },
+  "acceptance": {
+    "max_mdd_pct": 20.0,
+    "min_trades": 30,
+    "min_cagr_pct": 0.0,
+    "must_beat_baseline": true
+  },
+  "backtest_result": null,
+  "approved_at": null,
+  "retired_at": null
+}

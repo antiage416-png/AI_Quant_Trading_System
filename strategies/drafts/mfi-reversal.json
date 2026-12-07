@@ -1,0 +1,68 @@
+{
+  "id": "mfi-reversal",
+  "version": 0,
+  "checksum": "8ddc3439e6bf6ebc",
+  "status": "draft",
+  "name": "MFI 자금흐름 반등",
+  "description": "거래대금 가중 RSI(MFI 14)가 20 아래면 매수, 80 위면 매도.",
+  "source": "Money Flow Index 14 (20/80)",
+  "universe": [
+    "005930.KS",
+    "000660.KS",
+    "042700.KS",
+    "000990.KS",
+    "108320.KS",
+    "014680.KS",
+    "058470.KQ",
+    "039030.KQ",
+    "403870.KQ",
+    "240810.KQ",
+    "036930.KQ",
+    "357780.KQ",
+    "035420.KS",
+    "035720.KS",
+    "018260.KS",
+    "064400.KS",
+    "259960.KS",
+    "036570.KS",
+    "307950.KS",
+    "293490.KQ",
+    "263750.KQ",
+    "090430.KS",
+    "051900.KS",
+    "192820.KS",
+    "161890.KS",
+    "278470.KS",
+    "257720.KQ",
+    "237880.KQ",
+    "018290.KQ",
+    "241710.KQ"
+  ],
+  "entry": "100 * sum(where(change(typical(), 1) > 0, typical() * volume, 0), 14) / (sum(where(change(typical(), 1) > 0, typical() * volume, 0), 14) + sum(where(change(typical(), 1) < 0, typical() * volume, 0), 14)) < 20",
+  "exit": "100 * sum(where(change(typical(), 1) > 0, typical() * volume, 0), 14) / (sum(where(change(typical(), 1) > 0, typical() * volume, 0), 14) + sum(where(change(typical(), 1) < 0, typical() * volume, 0), 14)) > 80",
+  "indicator": "-(100 * sum(where(change(typical(), 1) > 0, typical() * volume, 0), 14) / (sum(where(change(typical(), 1) > 0, typical() * volume, 0), 14) + sum(where(change(typical(), 1) < 0, typical() * volume, 0), 14)))",
+  "params": {},
+  "ml": {
+    "enabled": false,
+    "model_id": null,
+    "use": "rank"
+  },
+  "position_sizing": {
+    "max_symbols": 5,
+    "risk_per_trade_pct": 1.0,
+    "atr_mult": 2.0
+  },
+  "stops": {
+    "take_profit_pct": null,
+    "stop_loss_pct": null
+  },
+  "acceptance": {
+    "max_mdd_pct": 20.0,
+    "min_trades": 30,
+    "min_cagr_pct": 0.0,
+    "must_beat_baseline": true
+  },
+  "backtest_result": null,
+  "approved_at": null,
+  "retired_at": null
+}

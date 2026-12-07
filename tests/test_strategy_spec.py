@@ -35,8 +35,8 @@ def _spec(**kw) -> S.StrategySpec:
 # ── 스키마 ──
 
 
-def test_seven_drafts_parse():
-    assert len(DRAFTS) == 7
+def test_drafts_parse():
+    assert len(DRAFTS) == 21  # ma-cross-basic + 선택 가능한 전략 20개
     for sid in DRAFTS:
         spec = S.load_spec(S.draft_path(sid))
         assert spec.status == "draft" and spec.checksum == spec.compute_checksum()

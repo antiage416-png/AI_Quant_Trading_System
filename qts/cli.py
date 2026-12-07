@@ -15,6 +15,7 @@ qts backtest --spec ma-cross-basic --start 2025-01-02 --end 2025-12-30
 qts strategy list                        # drafts·approved 스펙 목록
 qts strategy validate ma-cross-basic --start 2023-01-02 --end 2025-12-30   # 합격 시 approved 저장
 qts validate ma-cross-basic ...          # 위와 같음(PRD F-C5 이름)
+qts strategy scan                        # 전략 전체를 여러 구간에서 비교 → runs/…/scan.md (승인은 하지 않음)
 qts strategy pine --all                  # Pine Script v6 내보내기(exports/pine/)
 qts strategy retire ma-cross-basic 1
 qts ml report ma-cross-basic             # 워크포워드 + ML off/rank/weight 비교 → runs/…/ml_compare.md
@@ -611,6 +612,36 @@ def cmd_strategy_validate(args) -> int:
     return 0 if rep.verdict.passed else 3
 
 
+def cmd_strategy_scan(args) -> int:
+    from datetime import datetime
+
+    from .strategy import scan
+    from .strategy.spec import SpecError, draft_path, list_specs, load_spec
+
+    if bool(args.start) != bool(args.end):
+        print("--start 와 --end 는 함께 주세요.", file=sys.stderr)
+        return 2
+    s = _settings_from_args(args)
+    try:
+        ids = list(dict.fromkeys(args.ids)) or [r["id"] for r in list_specs() if r["status"] == "draft"]
+        specs = [load_spec(draft_path(i)) for i in ids]
+        periods = [{"name": "지정", "start": args.start, "end": args.end}] if args.start else scan.load_periods()
+        scans = [scan.scan_period(specs, s, p) for p in periods]
+    except (SpecError, ValueError) as exc:
+        print(f"비교 중단: {exc}", file=sys.stderr)
+        return 1
+    data, md = scan.to_dict(scans), scan.to_markdown(specs, scans, float(s.per_trade_budget))
+    print(json.dumps(data, ensure_ascii=False, indent=2) if args.json else md)
+    if not args.no_save:
+        root = Path(args.runs_dir) if args.runs_dir else BASE_DIR / "runs"
+        out = root / f"{datetime.now():%Y%m%d-%H%M%S}-strategy-scan"
+        out.mkdir(parents=True)
+        (out / "scan.md").write_text(md, encoding="utf-8")
+        (out / "scan.json").write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        print(f"비교 저장: {out}", file=sys.stderr)
+    return 0
+
+
 def _fmt(v) -> str:
     if v is None:
         return "-"
@@ -971,7 +1002,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--runs-dir", help="결과 저장 위치(기본: 레포 루트 runs/)")
     p.set_defaults(func=cmd_backtest)
 
-    p = sub.add_parser("strategy", help="전략 스펙: list / show / validate / pine / retire")
+    p = sub.add_parser("strategy", help="전략 스펙: list / show / scan / validate / pine / retire")
     ssub = p.add_subparsers(dest="strategy_command", required=True)
     sp = ssub.add_parser("list", parents=[common], help="drafts·approved 스펙 목록")
     sp.set_defaults(func=cmd_strategy_list)
@@ -980,6 +1011,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(func=cmd_strategy_show)
     sp = ssub.add_parser("validate", parents=[common], help="백테스트 → 합격 판정 → 합격 시 approved 저장")
     _add_validate_args(sp)
+    sp = ssub.add_parser("scan", parents=[common], help="전략 전체를 여러 구간에서 비교(승인 저장 안 함)")
+    sp.add_argument("ids", nargs="*", help="비교할 스펙 id(기본: drafts 전체)")
+    sp.add_argument("--start", help="시작일(주면 config 구간 대신 이 구간 하나만)")
+    sp.add_argument("--end", help="종료일")
+    sp.add_argument("--json", action="store_true")
+    sp.add_argument("--no-save", action="store_true", help="runs/ 에 저장하지 않는다")
+    sp.add_argument("--runs-dir", help="결과 저장 위치(기본: 레포 루트 runs/)")
+    sp.set_defaults(func=cmd_strategy_scan)
     sp = ssub.add_parser("pine", parents=[common], help="Pine Script v6 내보내기(기본 exports/pine/)")
     sp.add_argument("spec", nargs="?")
     sp.add_argument("--all", action="store_true", help="drafts 전체")

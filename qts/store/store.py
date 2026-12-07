@@ -84,22 +84,54 @@ class Store:
                 (self.user_id, self.initial_capital, self.initial_capital, ts, ts),
             )
 
+    def _read_risk_rows(self) -> dict:
+        rows = self.conn.execute("SELECT key, value FROM risk_state WHERE user_id = ?", (self.user_id,))
+        return {r["key"]: json.loads(r["value"]) for r in rows}
+
     def _load_risk(self) -> dict:
-        risk = _empty_risk()
-        for row in self.conn.execute("SELECT key, value FROM risk_state WHERE user_id = ?", (self.user_id,)):
-            risk[row["key"]] = json.loads(row["value"])
-        return risk
+        rows = self._read_risk_rows()
+        self._risk_base = json.loads(_dumps(rows))  # 마지막으로 DB 와 맞춘 값(내가 바꾼 키를 가려내는 기준)
+        return {**_empty_risk(), **rows}
+
+    def _dirty_risk(self) -> tuple[dict, set[str]]:
+        """(이 프로세스가 바꾼 키 → 값, 지운 키). 기본값 그대로인 키는 바꾼 것으로 보지 않는다."""
+        base = {**_empty_risk(), **self._risk_base}
+        cur = json.loads(_dumps(self._risk))
+        missing = object()
+        return {k: v for k, v in cur.items() if base.get(k, missing) != v}, set(self._risk_base) - set(cur)
+
+    def refresh_risk(self) -> None:
+        """다른 프로세스가 바꾼 위험 상태(kill·live disable 등)를 다시 읽는다. 내가 바꾸고 아직 저장하지 않은 키는 둔다."""
+        dirty, removed = self._dirty_risk()
+        rows = self._read_risk_rows()
+        fresh = {**_empty_risk(), **rows}
+        fresh.update({k: self._risk[k] for k in dirty})
+        for k in removed:
+            fresh.pop(k, None)
+        self._risk_base = json.loads(_dumps({k: v for k, v in rows.items() if k not in dirty}))
+        self._risk.clear()
+        self._risk.update(fresh)
 
     # ── 저장 ────────────────────────────────────────────────────────────
     def save(self) -> None:
-        """메모리의 위험 상태(store.risk)를 risk_state 테이블에 통째로 반영한다(한 트랜잭션)."""
+        """이 프로세스가 바꾼 위험 상태 키만 risk_state 에 반영한다(한 트랜잭션).
+
+        통째로 덮어쓰면 실행 중인 run-day 가 다른 터미널의 `qts kill`·`qts live disable` 을 되돌려 버린다(M6 수정).
+        """
         ts = now_iso()
+        dirty, removed = self._dirty_risk()
         with self.conn:
-            self.conn.execute("DELETE FROM risk_state WHERE user_id = ?", (self.user_id,))
+            # 바뀐 키가 없어도 쓰기 가능 여부를 확인한다(F-R5: 저장소를 쓸 수 없으면 주문 금지).
+            self.conn.execute("UPDATE cash SET updated_at = updated_at WHERE user_id = ?", (self.user_id,))
             self.conn.executemany(
-                "INSERT INTO risk_state (user_id, key, value, updated_at) VALUES (?, ?, ?, ?)",
-                [(self.user_id, k, _dumps(v), ts) for k, v in self._risk.items()],
+                "DELETE FROM risk_state WHERE user_id = ? AND key = ?", [(self.user_id, k) for k in removed]
             )
+            self.conn.executemany(
+                "INSERT INTO risk_state (user_id, key, value, updated_at) VALUES (?, ?, ?, ?)"
+                " ON CONFLICT (user_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                [(self.user_id, k, _dumps(v), ts) for k, v in dirty.items()],
+            )
+        self._risk_base = {**{k: v for k, v in self._risk_base.items() if k not in removed}, **dirty}
 
     def reset(self) -> None:
         """장부 초기화: 보유·주문·사이클·위험 상태·스냅샷을 지우고 현금을 초기 자본으로. 감사 로그는 남긴다."""
@@ -113,6 +145,7 @@ class Store:
             )
             self._insert_event("reset", {"initial_capital": self.initial_capital}, ts)
         self._risk = _empty_risk()
+        self._risk_base = {}
 
     # ── 계정 ────────────────────────────────────────────────────────────
     @property

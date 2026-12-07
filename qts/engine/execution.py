@@ -351,6 +351,14 @@ class OrderManager:
                 summary["filled"] += 1
                 if order.slippage_pct is not None:
                     summary["slippage_pct"].append(order.slippage_pct)
+            if order.filled_qty > before_filled:
+                px = "" if not order.avg_fill_price else f" @{order.avg_fill_price:,.0f}"
+                est = " (보유수량 변화로 추정)" if order.fill_source == "inferred" else ""
+                self.notifier.notice(
+                    "fill",
+                    f"체결 {order.side} {order.name} {order.symbol} {order.filled_qty}/{order.qty}주{px}{est}",
+                    coid=order.client_order_id,
+                )
             if order.status == O.LOST:
                 summary["lost"] += 1
             if order.fill_source == "inferred" and order.filled_qty != before_filled:

@@ -1,7 +1,7 @@
 """의존성 없는 JSON Schema(2020-12) 부분 검증기 — 사이클 로그 스키마(docs/schema/cycle_log.schema.json) 검증용.
 
 지원 키워드: type(문자열·목록), properties, required, additionalProperties(bool·스키마), items, enum, const, minimum,
-maximum, pattern, minLength, 그리고 주석용 $schema·$id·title·description·$comment.
+maximum, pattern, minLength, minItems, maxItems, 그리고 주석용 $schema·$id·title·description·$comment.
 모르는 키워드가 스키마에 있으면 SchemaError — 검증을 조용히 건너뛰지 않는다(스키마를 고칠 때 이 목록도 같이 늘린다).
 `jsonschema` 패키지가 설치돼 있으면 테스트가 두 검증기 결과를 함께 확인한다.
 """
@@ -24,6 +24,8 @@ _KEYWORDS = {
     "maximum",
     "pattern",
     "minLength",
+    "minItems",
+    "maxItems",
 }
 
 
@@ -107,6 +109,11 @@ def iter_errors(value: Any, schema: Any, path: str = "$"):
                 yield f"{path}: 정의되지 않은 키 {key!r}"
             elif isinstance(extra, dict):
                 yield from iter_errors(value[key], extra, f"{path}.{key}")
+    if isinstance(value, list):
+        if len(value) < schema.get("minItems", 0):
+            yield f"{path}: 항목 {len(value)}개 < {schema['minItems']}"
+        if len(value) > schema.get("maxItems", len(value)):
+            yield f"{path}: 항목 {len(value)}개 > {schema['maxItems']}"
     if isinstance(value, list) and "items" in schema:
         for i, item in enumerate(value):
             yield from iter_errors(item, schema["items"], f"{path}[{i}]")

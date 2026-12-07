@@ -18,6 +18,7 @@ from pathlib import Path
 
 from ..broker import orders as O
 from ..calendar import KST, load_calendar, market_state
+from ..report import daily
 from .cycle import Cycle
 
 logger = logging.getLogger(__name__)
@@ -117,8 +118,23 @@ class RunDay:
         result.update(report=str(report["path"]), reconcile=report["reconcile"], lost=report["lost"])
         if report["reconcile"] is None:
             result["status"] = "balance_unavailable"
+        result["daily_report"] = self._final_report(day.isoformat())
         store.log_event("run_day", {k: v for k, v in result.items() if k != "confirms"})
         return result
+
+    def _final_report(self, day: str) -> str | None:
+        """위험 지표(F-R4) → reports/YYYY-MM-DD.md → 일일 요약 알림. 실패해도 하루 운영 결과는 남긴다."""
+        try:
+            daily.update_snapshot_risk(self.cycle.store, self.cycle.market, day, self.cycle.settings, now=self.now())
+        except Exception as exc:  # noqa: BLE001
+            self._say(f"위험 지표 계산 실패: {exc}")
+        try:
+            path, report = daily.write_report(self.cycle.store, day, self.reports_dir)
+            self.orders.notifier.notice("daily_summary", daily.summary_text(report))
+        except Exception as exc:  # noqa: BLE001
+            self._say(f"일일 리포트 실패: {exc}")
+            return None
+        return str(path)
 
     # ── 일일 리포트 ──────────────────────────────────────────────────────
     def daily_report(self, day: str, cycle_log: dict | None) -> dict:

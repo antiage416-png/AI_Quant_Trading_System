@@ -1,4 +1,6 @@
-# 사이클 로그 스키마 v1 (PRD §4.9)
+# 사이클 로그 스키마 v2 (PRD §4.9)
+
+> **v2(M5)에서 더한 것**: `candidates[].ml` 의 `shap_top`·`shap_base`·`shap_method`, `sizing` 의 `atr_rule`(실제 값)·`atr`·`binding`, 생략 코드 `budget`·`atr_rule`·`atr_unavailable`·`ml_weight`. v1 키의 이름·의미는 그대로라서 v1 을 읽던 쪽은 고칠 것이 없고, 저장된 v1 로그도 새 스키마를 통과한다.
 
 챗봇 투자 비서가 읽는 데이터 원천이다. 기계 검증용 정의는 [cycle_log.schema.json](cycle_log.schema.json)(JSON Schema 2020-12)이고, 테스트 `tests/test_cycle_log_schema.py` 가 모든 사이클 경로(paper·live·dry-run·비상정지·잔고 오류·데이터 미확정·장외)의 로그를 이 파일로 검증한다.
 
@@ -11,7 +13,7 @@
 
 | 키 | 타입 | 뜻 |
 |---|---|---|
-| `schema_version` | 정수 1 | 스키마 버전 |
+| `schema_version` | 정수 2(M4 로그는 1) | 스키마 버전 |
 | `cycle_id` | 문자열 | `YYYY-MM-DDTHH:MM:SS+09:00#n` (KST 시작 시각 + 같은 초 순번) |
 | `mode` | `paper` / `mock` / `kis_paper` / `kis_live` | 운영 모드(F-C1). `mock` = live 경로 + 모의 브로커(키 없는 리허설) |
 | `spec_id` | 문자열 또는 null | 사용한 approved 스펙 `id@version`. custom·legacy 모드는 null |
@@ -28,10 +30,10 @@
 |---|---|
 | `symbol`, `name`, `price` | 종목, 신호 가격(기준일 종가) |
 | `rule` | `entry`·`exit`(spec 모드 산식 값, 그 외 null), `state`(상태 신호 0/1), `score`(규칙 점수), `action`(화면 문구), `expr_values`(근거 데이터 출처·봉 수 등) |
-| `ml` | 스펙이 ML 을 켰을 때 `{score(0~1 단면 백분위), rank, of, pred, model_id, trained_until}`, 아니면 null. `shap_top` 은 M5 |
+| `ml` | 스펙이 ML 을 켰을 때 `{score(0~1 단면 백분위), rank, of, pred, model_id, trained_until, shap_top, shap_base, shap_method}`, 아니면 null. `shap_top` = 기여가 큰 순서로 최대 5개 `[피처, 기여값, 한글 라벨, 값, 해석 문장]`(예: `["ret_20", -0.0011, "20일 수익률", 0.123, "20일 수익률 +12.30%(1개월 상승 추세) → 예측을 낮춤"]`). 기여값은 `pred` 와 같은 단위이고 **모든** 피처 기여의 합 + `shap_base` = `pred`. `shap_method` = `treeshap`(LightGBM) / `linear`(Ridge 계수 × 표준화 값). v1 로그에는 없을 수 있다 |
 | `decision` | `BUY` / `SELL` / `HOLD` / `NONE` / `ERROR` — 규칙(+ML)의 판단. 위험 게이트에서 생략돼도 판단은 그대로 두고 `qty`=0, 사유는 `reasons` 끝에 `생략(코드): 문구` |
 | `qty` | 실제로 낸 수량(주문을 안 냈으면 0) |
-| `sizing` | 수량을 정한 한도별 수량: `budget_qty`(1회 예산), `atr_rule`(M5, null), `ml_weight_qty`, `weight_cap`(종목 비중), `sector_cap`, `cash_cap`(주문가능 현금), `sell_available`(매도가능 − 미확정 매도), `final` |
+| `sizing` | 수량을 정한 한도별 수량: `budget_qty`(1회 예산), `atr_rule`(ATR 룰, null = 안 씀), `weight_cap`(종목 비중), `cash_cap`(현금) — 이 넷의 최소값이 F-R1 수량이고 `binding` 이 어느 것인지 알려 준다. `atr`(원), `ml_weight_qty`, `sector_cap`, `sell_available`(매도가능 − 미확정 매도), `final` |
 | `order` | 낸 주문 `{client_order_id, status, limit_price}` 또는 null. live 상태는 주문 상태 기계 값, paper 는 `filled`/`skipped`, dry-run 은 `dry_run` |
 | `reasons` | 판단·위험관리 사유 문구 |
 
@@ -44,6 +46,10 @@
 | `sector_cap` | 섹터 비중 상한(기본 50%, 미체결 매수 포함) |
 | `cash` | 주문가능 현금 부족(미체결 매수 대금 차감) |
 | `sell_unavailable` | 매도 가능 수량 없음(봇 소유 범위·미확정 매도 예약 차감) |
+| `budget` | 1회 예산으로 1주도 살 수 없음(주가 > 예산) |
+| `atr_rule` | ATR 룰로 1주도 살 수 없음(변동성이 너무 큼) |
+| `atr_unavailable` | 일봉이 부족해 ATR 을 계산할 수 없음 → 사지 않음 |
+| `ml_weight` | ML 수량 계수를 곱하니 0주 |
 | `cooldown` | 같은 종목·방향 쿨다운 |
 | `already_ordered_today` | live: 오늘 같은 종목·방향 주문이 열려 있거나 체결됨(일봉 전략은 하루 한 번) |
 | `risk_store_unavailable` | 위험 상태 저장소 읽기/쓰기 실패 → 주문 금지(F-R5) |
@@ -64,7 +70,7 @@
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "cycle_id": "2026-12-04T09:00:30+09:00#1",
   "mode": "mock",
   "spec_id": null,

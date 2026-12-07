@@ -21,11 +21,12 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 
 from .. import strategy as legacy_strategy
+from ..backtest.costs import load_costs
 from ..broker import BalanceError, BrokerError, build_broker, build_market_client, tick
 from ..broker import orders as O
 from ..broker.base import code6
@@ -38,7 +39,9 @@ from ..data.panel import panel_from_candles
 from ..data.universe import QUANT_STOCKS, STOCK_MAP
 from ..features.formula import FormulaError, frame_from_panel
 from ..features.indicators import quant_indicators, signal_basis
+from ..report.notify import build_notifier
 from ..risk import risk_guard
+from ..risk.sizing import atr_from_candles, size_buy
 from ..store import Store
 from ..strategy import signal as spec_signal
 from ..strategy.spec import SpecError, StrategySpec, latest_approved
@@ -49,7 +52,7 @@ logger = logging.getLogger(__name__)
 BUY_ACTIONS = ("강력 매수", "매수")
 SELL_ACTIONS = ("강력 매도", "매도")
 SIGNAL_MODES = ("spec", "custom", "legacy")
-CYCLE_LOG_SCHEMA_VERSION = 1  # docs/schema/cycle_log.schema.json
+CYCLE_LOG_SCHEMA_VERSION = 2  # docs/schema/cycle_log.schema.json
 
 
 # ── 단계 입출력 ────────────────────────────────────────────────────────────
@@ -136,6 +139,17 @@ class Scores:
 
 
 @dataclass
+class SizingRule:
+    """매수 수량 F-R1 입력. risk_gate 가 그 시점의 자산·현금·비중과 함께 size_buy 로 수량을 정한다."""
+
+    budget: float
+    atr: float | None
+    risk_pct: float | None  # None = ATR 룰 끔
+    atr_mult: float
+    scale: float | None = None  # ML weight 계수
+
+
+@dataclass
 class PlannedOrder:
     symbol: str
     name: str
@@ -144,6 +158,7 @@ class PlannedOrder:
     price: float  # 신호 가격(기준일 종가)
     reasons: list[str]
     sizing: dict = field(default_factory=dict)  # 수량을 정한 한도별 수량(사이클 로그 candidates[].sizing)
+    rule: SizingRule | None = None  # 매수만. legacy 모드는 None(M0 수량 그대로)
 
 
 @dataclass
@@ -484,6 +499,9 @@ def _attach_ml(ctx: CycleContext, snap: MarketSnapshot, cand: Candidates, scored
         info["warnings"].append(f"ML 모델을 읽지 못해 규칙만(off)으로 판단합니다: {exc}")
         return
     info.update(model_id=meta["model_id"], adopted=bool(meta.get("adopted")), trained_until=meta.get("trained_until"))
+    judged = ((meta.get("validation") or {}).get("spec") or "").split("@")[0]
+    if judged and judged != spec.id:  # 채택은 판정 스펙의 샤프 개선을 본 것이라 다른 스펙에는 보장되지 않는다(M3 위험)
+        info["warnings"].append(f"모델 채택 판정은 스펙 {judged} 로 했습니다 — {spec.id} 에서는 검증되지 않았습니다.")
     # 단면 표준화는 학습 때와 같은 종목 집합(모델 universe ∩ 받은 일봉)으로 한다. 점수는 스펙 후보에만 붙인다.
     pool = meta.get("universe") or list(snap.candles)
     candles = {sym: snap.candles[sym] for sym in pool if snap.candles.get(sym)}
@@ -506,22 +524,52 @@ def _attach_ml(ctx: CycleContext, snap: MarketSnapshot, cand: Candidates, scored
             "pred": None if r is None else r["pred"],
             "model_id": meta["model_id"],
             "trained_until": meta.get("trained_until"),
+            "shap_top": (r or {}).get("shap_top", []),
+            "shap_base": (r or {}).get("shap_base"),
+            "shap_method": (r or {}).get("shap_method"),
         }
 
 
 # ── 5. plan_orders ────────────────────────────────────────────────────────
 
 
-def plan_orders(ctx: CycleContext, state: LoadedState, scores: Scores, cand: Candidates) -> OrderPlan:
-    """수량 산정(1회 예산 × buy_ratio, ATR 사이징은 M5). spec 모드는 매도 먼저, 매수는 점수 순·빈자리만큼."""
+def _sizing_rule(
+    ctx: CycleContext, snap: MarketSnapshot | None, symbol: str, spec: StrategySpec | None, scale: float | None = None
+) -> SizingRule:
+    s = ctx.settings
+    ps = spec.position_sizing if spec is not None else None
+    risk = ps.risk_per_trade_pct if ps else s.risk_per_trade_pct
+    return SizingRule(
+        budget=s.per_trade_budget * s.buy_ratio,
+        atr=atr_from_candles(snap.candles.get(symbol) or []) if snap is not None else None,
+        risk_pct=risk if risk and snap is not None else None,
+        atr_mult=ps.atr_mult if ps else s.risk_atr_mult,
+        scale=scale,
+    )
+
+
+def plan_orders(
+    ctx: CycleContext, state: LoadedState, scores: Scores, cand: Candidates, snap: MarketSnapshot | None = None
+) -> OrderPlan:
+    """주문 계획. 수량은 1회 예산 기준 잠정치이고 risk_gate 가 F-R1(ATR·비중·예산·현금 최소값)로 확정한다.
+
+    spec 모드는 매도 먼저, 매수는 점수 순·빈자리만큼. snap 이 없으면 ATR 룰 없이 계획한다(단계 단위 테스트용).
+    """
     s = ctx.settings
     if cand.spec is None:  # M0 와 같은 순서: 종목 순서대로 매수/매도
         orders = []
         for item in scores.items:
             if item.side == "buy":
-                qty = max(1, int(s.per_trade_budget * s.buy_ratio / item.price))
+                qty = int(s.per_trade_budget * s.buy_ratio / item.price)
+                rule = None
+                if ctx.signal_mode == "legacy":
+                    qty = max(1, qty)  # M0: 예산보다 비싼 종목도 1주
+                else:
+                    rule = _sizing_rule(ctx, snap, item.symbol, None)
                 orders.append(
-                    PlannedOrder(item.symbol, item.name, "buy", qty, item.price, item.reasons, {"budget_qty": qty})
+                    PlannedOrder(
+                        item.symbol, item.name, "buy", qty, item.price, item.reasons, {"budget_qty": qty}, rule
+                    )
                 )
             elif item.side == "sell":
                 held = state.positions.get(item.symbol)
@@ -562,18 +610,19 @@ def plan_orders(ctx: CycleContext, state: LoadedState, scores: Scores, cand: Can
         orders.append(PlannedOrder(i.symbol, i.name, "sell", q, i.price, i.reasons, {"requested": q}))
     notes = []
     for i in ordered[:slots]:
-        qty = max(1, int(s.per_trade_budget * s.buy_ratio / i.price))
+        qty = int(s.per_trade_budget * s.buy_ratio / i.price)
         reasons = list(i.reasons)
         if combined.use != "off":
             rank = combined.ranks.get(i.symbol)
             reasons.append(f"ML 순위 {rank}/{len(combined.ranks)}" if rank else "ML 점수 없음")
-        sizing = {"budget_qty": qty, "atr_rule": None}  # ATR 사이징은 M5
+        sizing = {"budget_qty": qty}
         w = combined.weights.get(i.symbol, 1.0)
         if combined.use == "weight":
-            qty = max(1, int(qty * w))
+            qty = int(qty * w)
             sizing["ml_weight_qty"] = qty
             reasons.append(f"ML 수량 계수 {w:.2f}")
-        orders.append(PlannedOrder(i.symbol, i.name, "buy", qty, i.price, reasons, sizing))
+        rule = _sizing_rule(ctx, snap, i.symbol, spec, w if combined.use == "weight" else None)
+        orders.append(PlannedOrder(i.symbol, i.name, "buy", qty, i.price, reasons, sizing, rule))
     buys = ordered
     if len(buys) > slots:
         notes.append(
@@ -645,6 +694,8 @@ def risk_gate(ctx: CycleContext, state: LoadedState, snap: MarketSnapshot, plan:
     skipped: list[dict] = []
     projected = orders_today
     cash_left = cash_available
+    commission = load_costs(ctx.settings.costs_path).commission_rate if ctx.live else 0  # paper 장부는 수수료가 없다
+    paper_cash = None if ctx.live else store.cash
     for order in plan.orders:
         sizing = dict(order.sizing)
         if limits.max_orders_per_day > 0 and projected >= limits.max_orders_per_day:
@@ -663,10 +714,30 @@ def risk_gate(ctx: CycleContext, state: LoadedState, snap: MarketSnapshot, plan:
                 )
                 continue
         if order.side == "buy":
+            f_r1 = None
+            if order.rule is not None:
+                code, detail, f_r1 = _size_order(
+                    order,
+                    sizing,
+                    equity_now,
+                    cash_left if ctx.live else paper_cash,
+                    position_values.get(order.symbol, 0.0),
+                    limits.max_position_pct,
+                    commission,
+                    live=ctx.live,
+                )
+                if code and code != "position_cap":
+                    skipped.append(_skip(replace(order, sizing=sizing), code, detail))
+                    continue
             qty, note = risk_guard.cap_buy_quantity(
                 qty, order.price, position_values.get(order.symbol, 0.0), equity_now, limits.max_position_pct
             )
-            sizing["weight_cap"] = qty
+            if f_r1 is None:
+                sizing["weight_cap"] = qty
+            else:
+                if 0 < f_r1 < qty and sizing["binding"] == "atr_rule":
+                    note = f"ATR 룰(1회 위험 {order.rule.risk_pct:g}%)로 수량 {qty}→{f_r1}주 축소"
+                qty = min(qty, f_r1)
             if qty <= 0:
                 skipped.append(_skip(order, "position_cap", note or "위험관리 규칙"))
                 continue
@@ -681,7 +752,7 @@ def risk_gate(ctx: CycleContext, state: LoadedState, snap: MarketSnapshot, plan:
                 if qty2 < qty:
                     note = f"{sector} {snote}"
                 qty = qty2
-            if cash_left is not None:
+            if cash_left is not None and order.rule is None:
                 cash_qty = int(cash_left // order.price) if order.price > 0 else 0
                 sizing["cash_cap"] = cash_qty
                 if cash_qty <= 0:
@@ -710,6 +781,10 @@ def risk_gate(ctx: CycleContext, state: LoadedState, snap: MarketSnapshot, plan:
             position_values[order.symbol] = position_values.get(order.symbol, 0.0) + qty * order.price
             if cash_left is not None:
                 cash_left -= qty * order.price
+            if paper_cash is not None:
+                paper_cash -= qty * order.price
+        elif paper_cash is not None:
+            paper_cash += qty * order.price
     risk["skipped"] = [_public_skip(x) for x in skipped]
     return GateResult(
         approved,
@@ -719,6 +794,50 @@ def risk_gate(ctx: CycleContext, state: LoadedState, snap: MarketSnapshot, plan:
         start_equity=start_equity,
         cash_available=cash_available,
     )
+
+
+_SIZE_SKIP = {
+    "atr_rule": ("atr_rule", "ATR 룰로 1주도 살 수 없음(변동성이 큼)"),
+    "weight_cap": ("position_cap", "종목 비중 한도로 1주도 살 수 없음"),
+    "budget_qty": ("budget", "1회 예산으로 1주도 살 수 없음"),
+    "cash_cap": ("cash", "주문가능 현금 부족"),
+}
+
+
+def _size_order(
+    order: PlannedOrder, sizing: dict, equity: float, cash: float | None, held_value: float, max_pct: float, commission,
+    *, live: bool,
+) -> tuple[str | None, str, int]:  # fmt: skip
+    """F-R1 수량. (생략 코드 또는 None, 사유, 수량). sizing 에 상한별 수량을 적는다.
+
+    paper 는 현금이 1주 값도 안 되면 생략하지 않고 넘긴다 — 가상 장부가 '잔고 부족'으로 기록한다(M0 와 같음).
+    """
+    rule = order.rule
+    assert rule is not None
+    if rule.risk_pct and rule.atr is None:
+        return "atr_unavailable", "일봉이 부족해 ATR 을 계산할 수 없음 — 매수하지 않음", 0
+    if not live and cash is not None and cash < order.price:
+        cash = None
+    sized = size_buy(
+        price=order.price,
+        equity=equity,
+        budget=rule.budget,
+        cash=cash,
+        max_position_pct=max_pct,
+        held_value=held_value,
+        risk_pct=rule.risk_pct,
+        atr=rule.atr,
+        atr_mult=rule.atr_mult,
+        commission_rate=commission,
+        scale=rule.scale,
+    )
+    sizing.update(sized.to_dict())
+    if sized.final > 0:
+        return None, "", sized.final
+    if getattr(sized, sized.binding) > 0:
+        return "ml_weight", f"ML 수량 계수 {rule.scale:.2f} 를 곱하니 0주", 0
+    code, detail = _SIZE_SKIP[sized.binding]
+    return code, f"{detail} (가격 {order.price:,.0f}원)", 0
 
 
 def _held_symbols(acct: Account) -> list[str]:
@@ -1172,7 +1291,8 @@ def _halt(ctx: CycleContext, reason: str, day_pnl_pct: float | None) -> None:
     """일손실 한도 → 비상정지(F-C4): kill switch + 자동매매 OFF + live 면 미체결 전량 취소 요청 + 알림."""
     from .halt import emergency_halt
 
-    emergency_halt(ctx.store, ctx.orders, reason, source="daily_loss", day_pnl_pct=day_pnl_pct)
+    notifier = ctx.orders.notifier if ctx.orders is not None else build_notifier(ctx.settings, ctx.store)
+    emergency_halt(ctx.store, ctx.orders, reason, source="daily_loss", day_pnl_pct=day_pnl_pct, notifier=notifier)
 
 
 def signal_asof(now: datetime, cal: KrxCalendar, data_ready=None) -> date | None:
@@ -1224,7 +1344,13 @@ class Cycle:
         self.orders = orders
         if self.orders is None and self.settings.mode == "live" and self.broker is not None:
             self.order_cfg = self.order_cfg or OrderConfig.load(self.settings.orders_config_path)
-            self.orders = OrderManager(self.store, self.broker, self.order_cfg, clock=clock)
+            self.orders = OrderManager(
+                self.store,
+                self.broker,
+                self.order_cfg,
+                notifier=build_notifier(self.settings, self.store),
+                clock=clock,
+            )
 
     def run_cycle(self, dry_run: bool = False) -> dict:
         asof = None
@@ -1261,7 +1387,7 @@ class Cycle:
             return record(ctx, st, snap)
         cand = build_candidates(ctx, st, snap)
         scores = score(ctx, st, snap, cand)
-        plan = plan_orders(ctx, st, scores, cand)
+        plan = plan_orders(ctx, st, scores, cand, snap)
         gate = risk_gate(ctx, st, snap, plan)
         sub = None if gate.halted else submit(ctx, st, gate)
         self.last_stages.update(snap=snap, cand=cand, scores=scores, plan=plan, gate=gate, sub=sub)

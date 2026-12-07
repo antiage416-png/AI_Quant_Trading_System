@@ -1,13 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://qts.local/schema/cycle_log.schema.json",
-  "title": "qts 사이클 로그 v1 (PRD §4.9, 챗봇 데이터 원천)",
-  "description": "SQLite cycles.payload 의 JSON. 아래 required 키는 v1 동안 이름·의미를 바꾸지 않는다. 바꿀 때는 schema_version 을 올린다. 여기 없는 키(time·trades·signals·settings·account·confirm 등)는 M0 호환·디버그용이며 챗봇은 의존하지 않는다(docs/schema/cycle_log.md).",
+  "title": "qts 사이클 로그 v2 (PRD §4.9, 챗봇 데이터 원천)",
+  "description": "SQLite cycles.payload 의 JSON. v2 는 v1 에 ml.shap_top·shap_base·shap_method 와 sizing 세부 값을 더한 것으로, v1 로그도 이 스키마를 통과한다. 아래 required 키는 이름·의미를 바꾸지 않는다. 바꿀 때는 schema_version 을 올린다. 여기 없는 키(time·trades·signals·settings·account·confirm 등)는 M0 호환·디버그용이며 챗봇은 의존하지 않는다(docs/schema/cycle_log.md).",
   "type": "object",
   "required": ["schema_version", "cycle_id", "mode", "spec_id", "data", "candidates", "risk", "orders", "duration_ms", "errors"],
   "additionalProperties": true,
   "properties": {
-    "schema_version": {"type": "integer", "const": 1},
+    "schema_version": {"type": "integer", "enum": [1, 2]},
     "cycle_id": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\+09:00#\\d+$"},
     "mode": {"type": "string", "enum": ["paper", "mock", "kis_paper", "kis_live"]},
     "spec_id": {"type": ["string", "null"], "pattern": "^[a-z0-9][a-z0-9_-]*@\\d+$"},
@@ -59,12 +59,29 @@
               "of": {"type": ["integer", "null"]},
               "model_id": {"type": ["string", "null"]},
               "trained_until": {"type": ["string", "null"]},
-              "shap_top": {"type": "array"}
+              "shap_top": {
+                "type": "array",
+                "maxItems": 5,
+                "items": {"type": "array", "minItems": 5, "maxItems": 5, "items": {"type": ["string", "number", "null"]}}
+              },
+              "shap_base": {"type": ["number", "null"]},
+              "shap_method": {"type": ["string", "null"], "enum": ["treeshap", "linear", null]}
             }
           },
           "decision": {"type": "string", "enum": ["BUY", "SELL", "HOLD", "NONE", "ERROR"]},
           "qty": {"type": "integer", "minimum": 0},
-          "sizing": {"type": ["object", "null"]},
+          "sizing": {
+            "type": ["object", "null"],
+            "properties": {
+              "atr_rule": {"type": ["integer", "null"], "minimum": 0},
+              "weight_cap": {"type": ["integer", "null"], "minimum": 0},
+              "budget_qty": {"type": ["integer", "null"], "minimum": 0},
+              "cash_cap": {"type": ["integer", "null"], "minimum": 0},
+              "atr": {"type": ["number", "null"]},
+              "binding": {"type": "string", "enum": ["atr_rule", "weight_cap", "budget_qty", "cash_cap"]},
+              "final": {"type": "integer", "minimum": 0}
+            }
+          },
           "order": {
             "type": ["object", "null"],
             "properties": {

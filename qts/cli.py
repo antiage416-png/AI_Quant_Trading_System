@@ -18,6 +18,8 @@ qts validate ma-cross-basic ...          # 위와 같음(PRD F-C5 이름)
 qts strategy pine --all                  # Pine Script v6 내보내기(exports/pine/)
 qts strategy retire ma-cross-basic 1
 qts ml report ma-cross-basic             # 워크포워드 + ML off/rank/weight 비교 → runs/…/ml_compare.md
+qts ml compare                           # Ridge vs LightGBM 표본 외 비교 → runs/…/model_compare.md
+qts report --date 2026-12-07             # 일일 리포트(자산·체결·위험 지표·ML 근거)
 qts ml train                             # 검증·채택 판정 → models/{model_id}/ (주 1회, --force)
 qts ml final-eval <model_id>             # 최종 평가 구간(마지막 12개월) 열기 — events 에 기록
 qts run-day --mode live --broker kis      # 하루 운영: 09:00 주문 → 체결 확인 반복 → 15:40 리포트(KIS 모의)
@@ -45,6 +47,7 @@ from .data.market_data import MarketData, is_krx_market_open
 from .data.universe import QUANT_STOCKS, STOCK_MAP
 from .engine import cycle as cycle_mod
 from .engine.auto_trade import AutoTrader, summarize
+from .report.notify import build_notifier
 from .risk import risk_guard
 from .store import Store, StoreError, migrate_state_file, queries
 
@@ -250,7 +253,7 @@ def _order_manager(s: Settings, store: Store):
     if s.mode != "live":
         return None
     broker = build_broker(s)
-    return OrderManager(store, broker, OrderConfig.load(s.orders_config_path))
+    return OrderManager(store, broker, OrderConfig.load(s.orders_config_path), notifier=build_notifier(s, store))
 
 
 def cmd_confirm(args) -> int:
@@ -290,6 +293,37 @@ def cmd_run_day(args) -> int:
     result = runner.run()
     print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
     return 0 if result["status"] in ("ok", "skipped") else 1
+
+
+def cmd_report(args) -> int:
+    """일일 리포트 → <데이터 폴더>/reports/YYYY-MM-DD.md"""
+    from datetime import UTC, date, datetime
+
+    from .report import daily
+
+    s = _settings_from_args(args)
+    day = args.date or O.kst_date(datetime.now(UTC))
+    try:
+        date.fromisoformat(day)
+    except ValueError:
+        print(f"--date 는 YYYY-MM-DD 형식이어야 합니다: {day}", file=sys.stderr)
+        return 2
+    store = Store(s.db_path, s.user_id, s.initial_capital)
+    try:
+        if daily.update_snapshot_risk(store, MarketData(s, build_market_client(s)), day, s) is None:
+            print(f"  ! {day} 계좌 스냅샷이 없습니다(그날 사이클을 돌리지 않음) — 위험 지표 없이 만듭니다.")
+        out_dir = Path(args.out_dir) if args.out_dir else s.data_dir / "reports"
+        path, report = daily.write_report(store, day, out_dir)
+        print(daily.render(report))
+        print(f"저장: {path}")
+        if args.send:
+            notifier = build_notifier(s, store)
+            if not notifier.channels:
+                print("텔레그램 설정(TELEGRAM_BOT_TOKEN·TELEGRAM_CHAT_ID)이 없어 보내지 않았습니다.")
+            notifier.notice("daily_summary", daily.summary_text(report))
+    finally:
+        store.close()
+    return 0
 
 
 def _spec_symbols(spec: dict | None, explicit: list[str] | None) -> list[str]:
@@ -409,7 +443,8 @@ def cmd_kill(args) -> int:
         mgr = _order_manager(s, store)
     except Exception as exc:  # 브로커를 못 만들어도 정지는 한다
         print(f"  ! 브로커 준비 실패 — 미체결 취소 요청 없이 정지만 합니다: {exc}")
-    summary = emergency_halt(store, mgr, reason, source="cli")
+    notifier = mgr.notifier if mgr is not None else build_notifier(s, store)
+    summary = emergency_halt(store, mgr, reason, source="cli", notifier=notifier)
     c = summary.get("cancel") or {}
     print(
         f"비상 정지 ON — {reason} / 미체결 취소 요청 {c.get('requested', 0)}건, 실패 {c.get('failed', 0)}건, "
@@ -691,6 +726,8 @@ def cmd_ml_report(args) -> int:
         return 2
     try:
         cfg = _ml_config(args)
+        if args.model:
+            cfg = replace(cfg, model_type=args.model)
         ev = run_evaluation(s, cfg, spec, cache_hours=args.cache_hours)
     except (DataMissingError, SpecError, ValueError) as exc:
         print(f"ML 리포트 중단: {exc}", file=sys.stderr)
@@ -701,16 +738,41 @@ def cmd_ml_report(args) -> int:
     return 0
 
 
+def cmd_ml_compare(args) -> int:
+    """Ridge vs LightGBM 표본 외 비교(모델을 저장하지 않는다)."""
+    from .backtest.engine import DataMissingError
+    from .ml.pipeline import choose_model, compare_models, write_model_comparison
+
+    s = _settings_from_args(args)
+    cfg = _ml_config(args)
+    spec = _resolve_spec(args.spec or cfg.adoption_spec)
+    if spec is None:
+        return 2
+    try:
+        evs = compare_models(s, cfg, spec, cache_hours=args.cache_hours)
+    except (DataMissingError, ValueError) as exc:
+        print(f"모델 비교 중단: {exc}", file=sys.stderr)
+        return 1
+    out = write_model_comparison(evs, s, Path(args.runs_dir) if args.runs_dir else None)
+    for t, ev in evs.items():
+        print(f"── {t}")
+        _ml_print_eval(ev, None)
+    print(f"채택 모델: {choose_model(evs)[0] or '없음(규칙만으로 운영)'}\n리포트: {out / 'model_compare.md'}")
+    return 0
+
+
 def cmd_ml_train(args) -> int:
     from datetime import UTC, datetime
 
     from .backtest.engine import DataMissingError
     from .ml import registry
-    from .ml.pipeline import run_evaluation, train_and_register, write_report
+    from .ml.models import MODEL_TYPES
+    from .ml.pipeline import choose_model, compare_models, train_and_register, write_model_comparison, write_report
     from .strategy.spec import SpecError
 
     s = _settings_from_args(args)
     cfg = _ml_config(args)
+    types = MODEL_TYPES if args.model == "auto" else (args.model,)
     last = registry.latest(Path(args.models_dir) if args.models_dir else None)
     if last and not args.force:
         age = datetime.now(UTC) - datetime.fromisoformat(last["created_at"])
@@ -723,11 +785,16 @@ def cmd_ml_train(args) -> int:
     if spec is None:
         return 2
     try:
-        ev = run_evaluation(s, cfg, spec, cache_hours=args.cache_hours)
+        evs = compare_models(s, cfg, spec, types, cache_hours=args.cache_hours)
     except (DataMissingError, SpecError, ValueError) as exc:
         print(f"ML 학습 중단: {exc}", file=sys.stderr)
         return 1
-    model_id = args.model_id or registry.new_model_id()
+    winner, best = choose_model(evs)
+    ev = evs[winner or best]  # 통과한 모델이 없으면 IC 가 높은 쪽을 adopted=False 로 기록만 한다
+    if len(evs) > 1:
+        cmp_dir = write_model_comparison(evs, s, Path(args.runs_dir) if args.runs_dir else None)
+        print(f"모델 비교: {cmp_dir / 'model_compare.md'} / 채택 {winner or '없음'} / 등록 {winner or best}")
+    model_id = args.model_id or registry.new_model_id(winner or best)
     out = write_report(ev, s, Path(args.runs_dir) if args.runs_dir else None, model_id=model_id)
     model_id, path, meta = train_and_register(
         ev, s, model_id=model_id, models_root=Path(args.models_dir) if args.models_dir else None, report_dir=out
@@ -886,6 +953,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--ignore-market-hours", action="store_true", help="장 시간 검사 생략 — --broker mock 리허설 전용")
     p.set_defaults(func=cmd_run_day)
 
+    p = sub.add_parser("report", parents=[common], help="일일 리포트(자산·체결·생략 사유·위험 지표·ML 근거)")
+    p.add_argument("--date", help="YYYY-MM-DD (기본 오늘)")
+    p.add_argument("--out-dir", help="저장 위치(기본 <데이터 폴더>/reports)")
+    p.add_argument("--send", action="store_true", help="텔레그램으로 요약 전송(설정돼 있을 때)")
+    p.set_defaults(func=cmd_report)
+
     p = sub.add_parser("backtest", parents=[common], help="포트폴리오 백테스트(엔진 v2, 다음 거래일 시가 체결)")
     p.add_argument(
         "--spec",
@@ -917,15 +990,23 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("version", type=int)
     sp.set_defaults(func=cmd_strategy_retire)
 
-    p = sub.add_parser("ml", help="ML 점수(Ridge): train / report / final-eval / list")
+    p = sub.add_parser("ml", help="ML 점수(Ridge·LightGBM): compare / train / report / final-eval / list")
     msub = p.add_subparsers(dest="ml_command", required=True)
     mp = msub.add_parser("report", parents=[common], help="워크포워드 + off/rank/weight 비교 → runs/…/ml_compare.md")
     mp.add_argument("spec", help="비교할 전략 스펙(id·id@v·JSON 경로)")
     _add_ml_common(mp)
     mp.set_defaults(func=cmd_ml_report)
+    mp.add_argument("--model", choices=["ridge", "lgbm"], help="모델 종류(기본 config/ml.json model_type)")
+    mp = msub.add_parser("compare", parents=[common], help="Ridge vs LightGBM 비교 → runs/…/model_compare.md")
+    mp.add_argument("spec", nargs="?", help="비교할 스펙(기본 config/ml.json adoption_spec)")
+    _add_ml_common(mp)
+    mp.set_defaults(func=cmd_ml_compare)
     mp = msub.add_parser("train", parents=[common], help="검증·채택 판정 후 모델 저장(주 1회 재학습)")
     mp.add_argument("--spec", help="샤프 비교에 쓸 스펙(기본 config/ml.json adoption_spec)")
-    mp.add_argument("--model-id", help="모델 id(기본 ridge-날짜-시각)")
+    mp.add_argument("--model-id", help="모델 id(기본 모델종류-날짜-시각)")
+    mp.add_argument(
+        "--model", choices=["auto", "ridge", "lgbm"], default="auto", help="auto = 둘 다 평가해 통과한 것 중 IC 높은 쪽"
+    )
     mp.add_argument("--force", action="store_true", help="재학습 주기 전이라도 학습")
     _add_ml_common(mp)
     mp.set_defaults(func=cmd_ml_train)

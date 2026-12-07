@@ -63,7 +63,7 @@ def test_risk_status(live_db):
     assert r["kill_switch"] is True and r["auto_enabled"] is False and r["halt_reason"] == "테스트"
     assert r["lost_today"] == 0 and r["open_orders"] == 0
     assert any(a["kind"] == "halt" for a in r["recent_alerts"])
-    assert r["var_cvar"] is None  # M5
+    assert r["var_cvar"]["var_pct"] > 0 and 0 < r["hhi"] <= 1 and r["risk_contribution"]
     json.dumps(r)
 
 

@@ -33,7 +33,7 @@ def _check(log: dict) -> None:
 
 def test_schema_file_uses_only_supported_keywords():
     check_schema(SCHEMA)
-    assert SCHEMA["properties"]["schema_version"]["const"] == C.CYCLE_LOG_SCHEMA_VERSION
+    assert C.CYCLE_LOG_SCHEMA_VERSION == 2 and SCHEMA["properties"]["schema_version"]["enum"] == [1, 2]
     with pytest.raises(SchemaError):
         check_schema({"type": "object", "oneOf": []})
 

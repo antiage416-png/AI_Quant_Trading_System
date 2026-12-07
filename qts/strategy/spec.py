@@ -67,7 +67,7 @@ class MlConfig(_Strict):
 
 class PositionSizing(_Strict):
     max_symbols: int = Field(5, ge=1, le=50)
-    risk_per_trade_pct: float = Field(1.0, gt=0, le=10)  # ATR 1% 룰(M5). 지금은 기록만
+    risk_per_trade_pct: float = Field(1.0, gt=0, le=10)  # ATR 룰 사이징(F-R1)
     atr_mult: float = Field(2.0, gt=0, le=10)
 
 

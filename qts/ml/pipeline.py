@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -28,10 +28,11 @@ from ..data.universe import QUANT_STOCKS
 from ..strategy.signal import build_spec_signals, ml_weight
 from ..strategy.spec import StrategySpec
 from ..validation.split import periods_hash, validate_periods
-from . import registry
+from . import registry, xai
 from .evaluate import evaluate
 from .features import DEFAULT_FEATURES, panel_dataset, resolve_features
 from .model import RidgeModel, prepare, to_scores
+from .models import MODEL_TYPES, make_model
 from .walkforward import Fold, run_walkforward
 
 ML_CONFIG_PATH = CONFIG_DIR / "ml.json"
@@ -49,7 +50,9 @@ class MlConfig:
     test_months: int = 3
     mode: str = "pooled"
     features: list[str] = field(default_factory=lambda: list(DEFAULT_FEATURES))
+    model_type: str = "ridge"
     ridge_alpha: float = 10.0
+    lgbm: dict = field(default_factory=dict)
     zscore_clip: float = 3.0
     min_cross_section: int = 5
     min_train_rows: int = 500
@@ -68,6 +71,8 @@ class MlConfig:
 
     def __post_init__(self) -> None:
         validate_periods(self.periods)
+        if self.model_type not in MODEL_TYPES:
+            raise ValueError(f"model_type 은 {MODEL_TYPES} 중 하나")
         if self.purge < self.horizon:
             raise ValueError("purge 는 horizon 이상이어야 합니다.")
         if self.adoption.get("use", "rank") not in ("rank", "weight"):
@@ -78,6 +83,8 @@ class MlConfig:
         raw = json.loads(Path(path or ML_CONFIG_PATH).read_text(encoding="utf-8"))
         data = {k: v for k, v in raw.items() if not k.startswith("_")}
         data.update({k: v for k, v in overrides.items() if v is not None})
+        if "lgbm" in data:
+            data["lgbm"] = {k: v for k, v in data["lgbm"].items() if not k.startswith("_")}
         return cls(**data)
 
     def to_dict(self) -> dict:
@@ -160,6 +167,7 @@ def walk_forward(data: pd.DataFrame, cfg: MlConfig) -> tuple[pd.DataFrame, list[
         mode=cfg.mode,
         clip=cfg.zscore_clip,
         min_train_rows=cfg.min_train_rows,
+        model_factory=lambda: make_model(cfg),
     )
     preds["score"] = to_scores(preds)
     return preds, folds
@@ -424,13 +432,13 @@ def run_evaluation(
     return Evaluation(cfg, panel, calendar, data, preds, folds, ev, cmp, verdict, spec, notes, list(panel.symbols))
 
 
-def fit_final(ev: Evaluation) -> tuple[RidgeModel, dict]:
+def fit_final(ev: Evaluation) -> tuple[object, dict]:
     """개발 + 검증 구간 전체(라벨이 검증 끝 안에 있는 행)로 최종 모델 학습."""
     cfg = ev.cfg
     dev_s = cfg.period("development")[0]
     rows = ev.data.loc[ev.data["date"] >= dev_s]
     rows = RidgeModel.trainable(rows, cfg.features)
-    model = RidgeModel(cfg.features, cfg.ridge_alpha, cfg.mode, cfg.zscore_clip).fit(rows)
+    model = make_model(cfg).fit(rows)
     info = {
         "trained_from": rows["date"].min().date().isoformat(),
         "trained_until": rows["date"].max().date().isoformat(),
@@ -438,6 +446,132 @@ def fit_final(ev: Evaluation) -> tuple[RidgeModel, dict]:
         "train_rows": len(rows),
     }
     return model, info
+
+
+# ── 모델 비교 (M5: Ridge vs LightGBM) ────────────────────────────────────
+def compare_models(
+    settings,
+    cfg: MlConfig,
+    spec: StrategySpec | None,
+    types: tuple[str, ...] = MODEL_TYPES,
+    *,
+    inputs: tuple[PricePanel, KrxCalendar, list[str]] | None = None,
+    cache_hours: float | None = None,
+) -> dict[str, Evaluation]:
+    """같은 시세·피처·라벨·워크포워드·스펙으로 모델 종류만 바꿔 평가한다."""
+    symbols = universe_symbols()
+    if spec is not None:
+        symbols += [x for x in spec.universe if x not in symbols]
+    inputs = inputs or load_ml_panel(settings, symbols, cfg, cache_hours=cache_hours)
+    return {t: run_evaluation(settings, replace(cfg, model_type=t), spec, inputs=inputs) for t in types}
+
+
+def choose_model(evs: dict[str, Evaluation]) -> tuple[str | None, str]:
+    """(채택 모델 종류 또는 None, IC 가 가장 높은 종류). 채택 기준(F-M5)을 통과한 것 중 IC 평균이 높은 쪽."""
+
+    def ic(t: str) -> float:
+        v = evs[t].ev["ic"]["ic_mean"]
+        return float("-inf") if v is None else v
+
+    adopted = [t for t in evs if evs[t].verdict["adopted"]]
+    return (max(adopted, key=ic) if adopted else None), max(evs, key=ic)
+
+
+def write_model_comparison(evs: dict[str, Evaluation], settings, runs_root: Path | None = None) -> Path:
+    """runs/{run_id}/ model_compare.md · summary.json · oos_{type}.csv."""
+    first = next(iter(evs.values()))
+    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+    name = f"{stamp}-ml-models-{first.spec.id if first.spec else 'no-spec'}-{first.panel.data_hash()[:6]}"
+    root = Path(runs_root) if runs_root else BASE_DIR / "runs"
+    out, n = root / name, 1
+    while out.exists():
+        n += 1
+        out = root / f"{name}-{n}"
+    out.mkdir(parents=True)
+    summaries = {t: summary_dict(ev, settings) for t, ev in evs.items()}
+    winner, _best = choose_model(evs)
+    body = {"winner": winner, "models": summaries}
+    (out / "summary.json").write_text(
+        json.dumps(body, ensure_ascii=False, indent=2, default=_jsonable) + "\n", encoding="utf-8"
+    )
+    for t, ev in evs.items():
+        ev.preds.to_csv(out / f"oos_{t}.csv", index=False)
+    (out / "model_compare.md").write_text(render_model_comparison(summaries, winner), encoding="utf-8")
+    return out
+
+
+def render_model_comparison(summaries: dict[str, dict], winner: str | None) -> str:
+    types = list(summaries)
+    s0 = summaries[types[0]]
+    cfg = s0["config"]
+    head = "| 지표 | " + " | ".join(model_label(summaries[t]["config"]) for t in types) + " |"
+    rule = "|---|" + "---:|" * len(types)
+
+    def row(label: str, fn) -> str:
+        return f"| {label} | " + " | ".join(fn(summaries[t]) for t in types) + " |"
+
+    def ic(key: str, digits: int = 4):
+        return lambda s: _n(s["evaluation"]["ic"].get(key), digits)
+
+    val = cfg["periods"]["validation"]
+    lines = [
+        "# 모델 비교 — " + " vs ".join(model_label(summaries[t]["config"]) for t in types),
+        "",
+        f"- 생성 {s0['created_at']} / 시세 {s0['market_data_source']} / 데이터 해시 `{s0['data_hash']}` / 종목 {len(s0['symbols'])}개",
+        f"- 같은 피처 {len(cfg['features'])}개·라벨(h={cfg['horizon']})·워크포워드(검증 {val['start']}~{val['end']}, "
+        f"{cfg['test_months']}개월 단위, purge {cfg['purge']} + embargo {cfg['embargo']})·스펙. 최종 평가 구간은 쓰지 않음",
+        "",
+        "## 1. 표본 외 IC",
+        "",
+        head,
+        rule,
+        row("IC 평균", ic("ic_mean")),
+        row("IC 양수 비율", ic("ic_positive_ratio", 3)),
+        row("겹침 없는 t", ic("t_stat_nonoverlap", 2)),
+        row("IC 계산일(예측이 모두 같은 날은 빠짐)", lambda s: str(s["evaluation"]["ic"]["days"])),
+        row("상위−하위 분위 수익 차이", lambda s: _p(s["evaluation"]["quantile"]["spread_mean"], 3)),
+        "",
+        "### fold 별 IC 평균 (괄호 = LightGBM 나무 수)",
+        "",
+        "| fold | 검증 구간 | " + " | ".join(types) + " |",
+        "|---:|---|" + "---:|" * len(types),
+    ]
+    for i, f in enumerate(s0["folds"]):
+        cells = []
+        for t in types:
+            s = summaries[t]
+            b = s["evaluation"]["by_fold"].get(f["index"]) or {}
+            es = s["folds"][i].get("early_stop")
+            cells.append(_n(b.get("ic_mean")) + (f" ({es['rounds']})" if es else ""))
+        lines.append(f"| {f['index']} | {f['test_start']}~{f['test_end']} | " + " | ".join(cells) + " |")
+    lines += ["", "## 2. 표본 외 백테스트 샤프 (같은 규칙)", ""]
+    if s0["compare"] is None:
+        lines.append("스펙이 없어 비교 백테스트를 하지 않았습니다.")
+    else:
+        lines += [f"구간 {s0['compare']['start']} ~ {s0['compare']['end']}", "", head, rule]
+        for use in ("off", "rank", "weight", "buy_and_hold"):
+            lines.append(
+                row(
+                    use,
+                    lambda s, use=use: (
+                        _n(m["sharpe"], 3) + f" (CAGR {_p(m['cagr'])}, MDD {_p(m['mdd'])})"
+                        if (m := s["compare"]["metrics"].get(use))
+                        else "-"
+                    ),
+                )
+            )
+    lines += ["", "## 3. 채택 판정 (PRD F-M5, M3 기준 그대로)", ""]
+    for t in types:
+        v = summaries[t]["verdict"]
+        lines.append(f"- **{t}: {'통과' if v['adopted'] else '불합격'}**")
+        for ch in v["checks"]:
+            lines.append(f"  - {ch['name']} {_n(ch['value'])} ({ch['threshold']}) {'통과' if ch['ok'] else '불합격'}")
+    lines += ["", f"**채택 모델: {winner}**" if winner else "**채택 모델 없음 — 시스템은 규칙만(ML off)으로 돈다.**"]
+    for t in types:
+        c = summaries[t]["evaluation"].get("classes")
+        if c:
+            lines += ["", f"### {t} 클래스별(3-class)", "", f"```json\n{json.dumps(c, ensure_ascii=False)}\n```"]
+    return "\n".join(lines) + "\n"
 
 
 def _jsonable(x):
@@ -507,6 +641,12 @@ def _n(x, digits=4) -> str:
     return "-" if x is None else f"{float(x):.{digits}f}"
 
 
+def model_label(cfg: dict) -> str:
+    if cfg.get("model_type", "ridge") == "lgbm":
+        return f"LightGBM({(cfg.get('lgbm') or {}).get('objective', 'regression')})"
+    return f"Ridge(alpha={cfg['ridge_alpha']})"
+
+
 def render_markdown(s: dict) -> str:
     cfg = s["config"]
     ic = s["evaluation"]["ic"]
@@ -515,7 +655,7 @@ def render_markdown(s: dict) -> str:
         f"# ML on/off 비교 — {s['spec']['id'] + ' v' + str(s['spec']['version']) if s['spec'] else '스펙 없음'}",
         "",
         f"- 생성: {s['created_at']} / 시세: {s['market_data_source']} / 데이터 해시 `{s['data_hash']}` / 코드 `{s['code_checksum']}`",
-        f"- 모델: Ridge(alpha={cfg['ridge_alpha']}) {cfg['mode']}, 피처 {len(cfg['features'])}개 "
+        f"- 모델: {model_label(cfg)} {cfg['mode']}, 피처 {len(cfg['features'])}개 "
         f"({', '.join(cfg['features'])}), 라벨 h={cfg['horizon']}거래일 수익률",
         f"- 워크포워드: 확장 창, 검증 {cfg['test_months']}개월 단위, purge {cfg['purge']} + embargo {cfg['embargo']} 거래일",
         f"- 구간(해시 `{s['periods_hash']}`): 개발 {cfg['periods']['development']['start']}~{cfg['periods']['development']['end']}"
@@ -600,10 +740,11 @@ def train_and_register(
     report_dir: Path | None = None,
 ) -> tuple[str, Path, dict]:
     model, info = fit_final(ev)
-    model_id = model_id or registry.new_model_id()
+    model_id = model_id or registry.new_model_id(ev.cfg.model_type)
     meta = {
         "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
-        "type": "ridge",
+        "type": ev.cfg.model_type,
+        "early_stop": getattr(model, "early_stop", None) or None,
         "mode": ev.cfg.mode,
         "features": ev.cfg.features,
         "horizon": ev.cfg.horizon,
@@ -670,16 +811,18 @@ def final_evaluation(
     }
 
 
-def latest_scores(model: RidgeModel, panel: PricePanel, cfg: MlConfig) -> tuple[dict[str, dict], str | None]:
-    """운영 사이클용: 패널 마지막 날짜의 종목별 {pred, score(0~1), rank}. 그날 자료가 없는 종목은 빠진다."""
+def latest_scores(model, panel: PricePanel, cfg: MlConfig) -> tuple[dict[str, dict], str | None]:
+    """운영 사이클용: 패널 마지막 날짜의 종목별 {pred, score(0~1), rank, shap_top …}. 그날 자료가 없는 종목은 빠진다."""
     data = panel_dataset(panel, model.features, cfg.horizon)
     last = data["date"].max()
-    rows = data.loc[data["date"] == last]
-    rows = prepare(rows, model.features, model.mode, model.clip, cfg.min_cross_section)
+    raw = data.loc[data["date"] == last]
+    rows = prepare(raw, model.features, model.mode, model.clip, cfg.min_cross_section)
     rows = rows.assign(pred=model.predict(rows))
     rows["score"] = to_scores(rows)
     rows = rows.dropna(subset=["pred"]).sort_values("pred", ascending=False, kind="stable")
+    why = xai.explain(model, rows, raw)
     out = {}
     for i, r in enumerate(rows.itertuples(index=False), start=1):
         out[r.symbol] = {"pred": round(float(r.pred), 6), "score": round(float(r.score), 6), "rank": i, "of": len(rows)}
+        out[r.symbol].update(why.get(r.symbol) or {})
     return out, None if pd.isna(last) else last.date().isoformat()

@@ -28,6 +28,7 @@ class Fold:
     n_train: int
     n_test: int
     skipped: str | None = None
+    early_stop: dict | None = None  # LightGBM: 정지 판단에 쓴 구간(학습 창 안)·나무 수
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -76,8 +77,12 @@ def run_walkforward(
     mode: str,
     clip: float = 3.0,
     min_train_rows: int = 500,
+    model_factory=None,
 ) -> tuple[pd.DataFrame, list[Fold]]:
-    """data = prepare() 결과(긴 표). → (표본 외 예측 표[date, symbol, pred, label, fold], fold 목록)."""
+    """data = prepare() 결과(긴 표). → (표본 외 예측 표[date, symbol, pred, label, fold], fold 목록).
+
+    model_factory() 는 fold 마다 새 모델을 만든다(기본 Ridge). 모델은 그 fold 의 학습 행만 받는다.
+    """
     if purge < horizon:
         raise ValueError(f"purge({purge}) 는 라벨 기간 h({horizon}) 이상이어야 합니다.")
     dates = pd.DatetimeIndex(sorted(data["date"].unique()))
@@ -111,10 +116,15 @@ def run_walkforward(
         if len(train) < min_train_rows:
             folds.append(Fold(**info, skipped=f"학습 행 {len(train)} < {min_train_rows}"))
             continue
-        model = RidgeModel(features, alpha, mode, clip).fit(train)
+        model = model_factory() if model_factory else RidgeModel(features, alpha, mode, clip)
+        model.fit(train)
+        info["early_stop"] = getattr(model, "early_stop", None) or None
         out = test[["date", "symbol", "label", "label_end"]].copy()
         out["pred"] = model.predict(test)
         out["fold"] = k
+        if getattr(model, "is_classifier", False):
+            out["pred_class"] = model.predict_class(test)
+            out["true_class"] = pd.Series(model.classes(test["target"]), index=test.index).where(test["target"].notna())
         preds.append(out)
         folds.append(Fold(**info))
     if not preds:

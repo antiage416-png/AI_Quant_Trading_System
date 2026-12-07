@@ -87,6 +87,26 @@ def quantile_spread(pred: pd.DataFrame, quantiles: int = 5, min_count: int = 5, 
     }
 
 
+def class_report(pred: pd.DataFrame) -> dict:
+    """3-class 일 때만: 클래스별 정밀도·재현율 + '항상 상승' 기준선(= 상승 비율) 대비 상승 정밀도 개선(F-V4)."""
+    rows = pred.dropna(subset=["pred_class", "true_class"])
+    out: dict = {"rows": len(rows), "classes": {}}
+    for k, name in ((0, "down"), (1, "flat"), (2, "up")):
+        said, real = rows["pred_class"] == k, rows["true_class"] == k
+        hit = int((said & real).sum())
+        out["classes"][name] = {
+            "precision": round(hit / int(said.sum()), 6) if said.any() else None,
+            "recall": round(hit / int(real.sum()), 6) if real.any() else None,
+            "predicted": int(said.sum()),
+            "actual": int(real.sum()),
+        }
+    base = out["classes"]["up"]["actual"] / len(rows) if len(rows) else None
+    up = out["classes"]["up"]["precision"]
+    out["always_up_precision"] = None if base is None else round(base, 6)
+    out["up_precision_gain"] = None if up is None or base is None else round(up - base, 6)
+    return out
+
+
 def evaluate(pred: pd.DataFrame, horizon: int = 5, quantiles: int = 5, min_count: int = 5) -> dict:
     ic = daily_ic(pred, min_count)
     by_fold = {}
@@ -94,7 +114,9 @@ def evaluate(pred: pd.DataFrame, horizon: int = 5, quantiles: int = 5, min_count
         for k, g in pred.groupby("fold", sort=True):
             s = ic_summary(daily_ic(g, min_count), horizon)
             by_fold[int(k)] = {"days": s["days"], "ic_mean": s["ic_mean"], "ic_positive_ratio": s["ic_positive_ratio"]}
+    extra = {"classes": class_report(pred)} if "pred_class" in pred.columns else {}
     return {
+        **extra,
         "ic": ic_summary(ic, horizon),
         "quantile": quantile_spread(pred, quantiles, min_count),
         "by_fold": by_fold,

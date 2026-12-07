@@ -11,6 +11,7 @@ dependencies = [
     "pandas>=2.2",
     "numpy>=1.26",
     "pydantic>=2.6",
+    "lightgbm>=4.3",
 ]
 
 [project.optional-dependencies]
@@ -29,7 +30,7 @@ addopts = "-q"
 [tool.ruff]
 line-length = 120
 target-version = "py311"
-extend-exclude = ["refs", ".venv", "data", "runs", "models"]
+extend-exclude = ["refs", ".venv", "data", "runs"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP"]

@@ -103,6 +103,26 @@ class RidgeModel:
             out[m] = xs @ np.asarray(p["coef"]) + p["intercept"]
         return pd.Series(out, index=rows.index)
 
+    def contributions(self, rows: pd.DataFrame) -> tuple[pd.DataFrame, pd.Series]:
+        """(행 × 피처 선형 기여 = 계수 × 표준화 피처값, 기저값 = 절편). 합 + 기저값 = predict(). LgbmModel 과 같은 형식."""
+        if not self.params:
+            raise ValueError("학습되지 않은 모델입니다.")
+        x = rows[self.features].to_numpy(dtype="float64")
+        out = np.full(x.shape, np.nan)
+        base = np.full(len(rows), np.nan)
+        ok = ~np.isnan(x).any(axis=1)
+        if self.mode == "pooled":
+            out[ok] = x[ok] * np.asarray(self.params["coef"])
+            base[ok] = self.params["intercept"]
+        else:
+            syms = rows["symbol"].to_numpy()
+            for symbol, p in self.params["symbols"].items():
+                m = ok & (syms == symbol)
+                xs = np.clip((x[m] - np.asarray(p["mean"])) / np.asarray(p["std"]), -self.clip, self.clip)
+                out[m] = xs * np.asarray(p["coef"])
+                base[m] = p["intercept"]
+        return pd.DataFrame(out, index=rows.index, columns=self.features), pd.Series(base, index=rows.index)
+
     def to_dict(self) -> dict:
         return {
             "type": "ridge",

@@ -1,6 +1,6 @@
 """모델 레지스트리 (PRD F-M4) — `models/{model_id}/`.
 
-model.json  모델 계수(RidgeModel.to_dict)
+model.json  모델(to_dict: Ridge 계수 또는 LightGBM 나무)
 meta.json   피처 목록·학습 구간(trained_from/trained_until/label_until)·워크포워드 검증 성과·채택 판정·
             설정/구간 해시·데이터 해시·코드 checksum·model.json 해시. `adopted: true` 인 모델만 사이클이 쓴다.
 final_eval.jsonl  `qts ml final-eval` 실행 기록(열 때마다 한 줄 추가, events 표에도 기록)
@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from ..config import BASE_DIR
-from .model import RidgeModel
+from .models import model_from_dict
 
 MODEL_ROOT = BASE_DIR / "models"
 ML_SOURCE_DIR = Path(__file__).resolve().parent
@@ -25,10 +25,10 @@ class ModelError(ValueError):
 
 
 def code_checksum() -> str:
-    """qts/ml/*.py 내용의 sha256 앞 16자(파일 이름 순)."""
+    """qts/ml/**/*.py 내용의 sha256 앞 16자(파일 이름 순)."""
     h = hashlib.sha256()
-    for path in sorted(ML_SOURCE_DIR.glob("*.py")):
-        h.update(path.name.encode())
+    for path in sorted(ML_SOURCE_DIR.rglob("*.py")):
+        h.update(path.relative_to(ML_SOURCE_DIR).as_posix().encode())
         h.update(path.read_bytes())
     return h.hexdigest()[:16]
 
@@ -46,7 +46,7 @@ def new_model_id(prefix: str = "ridge", now: datetime | None = None) -> str:
     return f"{prefix}-{now.strftime('%Y%m%d-%H%M%S')}"
 
 
-def save_model(model_id: str, model: RidgeModel, meta: dict, root: Path | None = None) -> Path:
+def save_model(model_id: str, model, meta: dict, root: Path | None = None) -> Path:
     if not model_id or "/" in model_id or model_id.startswith("."):
         raise ModelError(f"잘못된 model_id: {model_id!r}")
     out = _root(root) / model_id
@@ -67,12 +67,12 @@ def load_meta(model_id: str, root: Path | None = None) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def load_model(model_id: str, root: Path | None = None) -> tuple[RidgeModel, dict]:
+def load_model(model_id: str, root: Path | None = None) -> tuple[object, dict]:
     meta = load_meta(model_id, root)
     body = (_root(root) / model_id / "model.json").read_text(encoding="utf-8").rstrip("\n")
     if _sha(body) != meta.get("model_sha"):
         raise ModelError(f"{model_id}: model.json 해시가 meta 와 다릅니다(손으로 고친 파일?)")
-    return RidgeModel.from_dict(json.loads(body)), meta
+    return model_from_dict(json.loads(body)), meta
 
 
 def list_models(root: Path | None = None) -> list[dict]:

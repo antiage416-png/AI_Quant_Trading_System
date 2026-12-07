@@ -15,7 +15,7 @@ def test_example_file_gives_clean_settings(monkeypatch):
     s = Settings.from_env()
     assert (s.mode, s.broker, s.market_data_source, s.user_id) == ("paper", "auto", "yahoo", "local")
     assert s.kis_account_no == "" and not s.kis_configured() and s.kis_paper is True and s.kis_real_enabled is False
-    assert s.signal_mode == "custom" and s.clamped().per_trade_budget == 10_000_000
+    assert (s.signal_mode, s.strategy_id) == ("spec", "ma-cross-basic") and s.clamped().per_trade_budget == 10_000_000
 
 
 def test_comments_and_quotes(tmp_path, monkeypatch):

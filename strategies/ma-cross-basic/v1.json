@@ -1,0 +1,201 @@
+{
+  "id": "ma-cross-basic",
+  "version": 1,
+  "checksum": "a383dfa3717a99d6",
+  "status": "approved",
+  "name": "이동평균 교차(5/20)",
+  "description": "5/20일 이동평균 교차. 단기선이 중기선 위면 보유, 아래로 내려오면 청산.",
+  "source": "local-py strategies/ma-cross-basic.json v1 (ma_cross short_above_long / short_below_long)",
+  "universe": [
+    "005930.KS",
+    "000660.KS",
+    "042700.KS",
+    "000990.KS",
+    "108320.KS",
+    "014680.KS",
+    "058470.KQ",
+    "039030.KQ",
+    "403870.KQ",
+    "240810.KQ",
+    "036930.KQ",
+    "357780.KQ",
+    "035420.KS",
+    "035720.KS",
+    "018260.KS",
+    "064400.KS",
+    "259960.KS",
+    "036570.KS",
+    "307950.KS",
+    "293490.KQ",
+    "263750.KQ",
+    "090430.KS",
+    "051900.KS",
+    "192820.KS",
+    "161890.KS",
+    "278470.KS",
+    "257720.KQ",
+    "237880.KQ",
+    "018290.KQ",
+    "241710.KQ"
+  ],
+  "entry": "sma(close, short) > sma(close, long)",
+  "exit": "sma(close, short) < sma(close, long)",
+  "indicator": "where(rsi(close, 14) < 30, 2, where(rsi(close, 14) > 70, -2, 0)) + where(crossover(sma(close, 5), sma(close, 20)), 3, where(crossunder(sma(close, 5), sma(close, 20)), -3, where(sma(close, 5) > sma(close, 20), 1, where(sma(close, 20) > 0, -1, 0)))) + where(close < sma(close, 20) - 2 * std(close, 20) * sqrt(19 / 20), 1, where(close > sma(close, 20) + 2 * std(close, 20) * sqrt(19 / 20), -1, 0))",
+  "params": {
+    "short": 5.0,
+    "long": 20.0
+  },
+  "ml": {
+    "enabled": false,
+    "model_id": null,
+    "use": "rank"
+  },
+  "position_sizing": {
+    "max_symbols": 3,
+    "risk_per_trade_pct": 1.0,
+    "atr_mult": 2.0
+  },
+  "stops": {
+    "take_profit_pct": null,
+    "stop_loss_pct": null
+  },
+  "acceptance": {
+    "max_mdd_pct": 20.0,
+    "min_trades": 30,
+    "min_cagr_pct": 0.0,
+    "must_beat_baseline": true
+  },
+  "backtest_result": {
+    "period": {
+      "start": "2025-09-22",
+      "end": "2026-12-04",
+      "bars": 293
+    },
+    "engine": "qts-2",
+    "metrics": {
+      "engine": "qts-2",
+      "period": {
+        "start": "2025-09-22",
+        "end": "2026-12-04",
+        "bars": 293
+      },
+      "final_equity": "13139357.49000",
+      "equity": {
+        "total_return": 0.313935749,
+        "cagr": 0.2646834772,
+        "ann_vol": 0.2298744538,
+        "sharpe": 1.1362156017,
+        "sortino": 1.7378340813,
+        "mdd": -0.1779064438,
+        "mdd_peak_date": "2026-06-04",
+        "mdd_trough_date": "2026-11-23",
+        "mdd_recovery_date": null,
+        "mdd_recovery_days": null,
+        "exposure": 0.3236617099,
+        "time_in_market": 0.9965870307,
+        "annual_turnover": 5.0091922953,
+        "bars": 293
+      },
+      "trades": {
+        "trades": 65,
+        "open_positions": 3,
+        "orders": {
+          "filled": 133,
+          "cancelled": 0,
+          "skipped": 13
+        },
+        "win_rate": 0.3230769231,
+        "payoff_ratio": 3.9809575355,
+        "profit_factor": 1.9000024601,
+        "avg_holding_days": 12.8615384615,
+        "avg_cost_per_trade": "2522.20",
+        "avg_slippage_per_trade": "1163.72",
+        "total_costs": "163943.00",
+        "total_pnl": "3192835.25"
+      },
+      "baseline_buy_and_hold": {
+        "final_equity": "12188539.23000",
+        "equity": {
+          "total_return": 0.218853923,
+          "cagr": 0.185562064,
+          "ann_vol": 0.451498931,
+          "sharpe": 0.6029061398,
+          "sortino": 0.8529478065,
+          "mdd": -0.3580693758,
+          "mdd_peak_date": "2026-06-12",
+          "mdd_trough_date": "2026-07-30",
+          "mdd_recovery_date": null,
+          "mdd_recovery_days": null,
+          "exposure": 0.8662134923,
+          "time_in_market": 0.9965870307,
+          "annual_turnover": 0.2843061041,
+          "bars": 293
+        },
+        "trades": {
+          "trades": 0,
+          "open_positions": 29,
+          "orders": {
+            "filled": 29,
+            "cancelled": 0,
+            "skipped": 292
+          },
+          "win_rate": null,
+          "payoff_ratio": null,
+          "profit_factor": null,
+          "avg_holding_days": null,
+          "avg_cost_per_trade": null,
+          "avg_slippage_per_trade": null,
+          "total_costs": "0.00",
+          "total_pnl": "0.00"
+        }
+      }
+    },
+    "verdict": {
+      "passed": true,
+      "checks": [
+        {
+          "name": "max_mdd_pct",
+          "value": 17.7906,
+          "threshold": 20.0,
+          "ok": true
+        },
+        {
+          "name": "min_trades",
+          "value": 65,
+          "threshold": 30,
+          "ok": true
+        },
+        {
+          "name": "min_cagr_pct",
+          "value": 26.4683,
+          "threshold": 0.0,
+          "ok": true
+        },
+        {
+          "name": "must_beat_baseline",
+          "value": "13139357.49000",
+          "threshold": "12188539.23000",
+          "ok": true
+        }
+      ]
+    },
+    "run_id": "20261207-013801-ma-cross-basic-23e8ce",
+    "data_source": "yahoo",
+    "data_hash": "23e8ce55eec03d54",
+    "params": {
+      "initial_capital": "10000000.0",
+      "per_trade_budget": "10000000.0",
+      "max_position_pct": "30.0",
+      "max_symbols": 3,
+      "stop_loss_pct": null,
+      "risk_per_trade_pct": "1.0",
+      "atr_mult": "2.0"
+    },
+    "warnings": [
+      "시세 yahoo period=2y",
+      "워밍업 200일(스펙 lookback 42봉)"
+    ]
+  },
+  "approved_at": "2026-12-07T01:38:01+00:00",
+  "retired_at": null
+}

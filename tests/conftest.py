@@ -45,7 +45,11 @@ def pytest_sessionfinish(session, exitstatus):
 
 
 @pytest.fixture(autouse=True)
-def _block_network(monkeypatch):
+def _block_network(request, monkeypatch):
+    monkeypatch.setattr(urllib.request, "urlopen", _guarded_urlopen)
+    if request.node.get_closest_marker("live"):  # pytest -m live: LLM API 만. KIS 실전 차단(위)은 그대로 둔다
+        return
+
     def guard(*args, **kwargs):
         raise NetworkBlocked("테스트에서 네트워크 연결 시도 — 모의 객체나 tests/fixtures 를 쓰세요")
 
@@ -54,4 +58,3 @@ def _block_network(monkeypatch):
     monkeypatch.setattr(socket, "create_connection", guard)
     monkeypatch.setattr(socket, "getaddrinfo", guard)
     monkeypatch.setattr(socket.socket, "sendto", guard)
-    monkeypatch.setattr(urllib.request, "urlopen", _guarded_urlopen)

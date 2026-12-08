@@ -39,7 +39,11 @@ CREATE INDEX IF NOT EXISTS idx_chunks_document ON chunks (document_id, ord);
 """
 
 
-class ReindexRequired(RuntimeError):
+class RagError(RuntimeError):
+    """검색을 쓸 수 없다. 글은 사용자에게 그대로 보여 준다."""
+
+
+class ReindexRequired(RagError):
     """색인과 임베딩 모델이 다르거나 색인이 비어 있다."""
 
 
@@ -82,7 +86,7 @@ class RagStore:
             try:
                 self._qdrant = QdrantClient(path=str(self.data_dir / "qdrant"), force_disable_check_same_thread=True)
             except RuntimeError as e:
-                raise RuntimeError(
+                raise RagError(
                     "data/qdrant 를 다른 프로세스가 쓰고 있습니다. 실행 중인 qchat(화면 등)을 닫고 다시 시도하세요."
                 ) from e
         return self._qdrant

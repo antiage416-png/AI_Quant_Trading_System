@@ -308,7 +308,8 @@ def open_app(tmp_path, searcher, script):
     at.session_state["_cfg"] = ChatConfig(data_dir=tmp_path)
     at.session_state["_searcher"] = searcher
     at.session_state["_llm_factory"] = lambda: llm
-    return at.run()
+    at.run()
+    return at.radio(key="bot").set_value("finance").run()
 
 
 def test_ui_three_questions(tmp_path, searcher):

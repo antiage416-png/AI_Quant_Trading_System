@@ -29,17 +29,21 @@ def _demo_llm() -> FakeLLMClient:
 def cmd_ask(args: argparse.Namespace) -> int:
     cfg = load_config()
     store = ChatStore(cfg.chat_db_path)
-    searcher = None
-    if args.provider == "fake":
-        service = ChatService(Agent(_demo_llm(), build_registry(), cfg), store)
-    elif args.bot == "finance":
-        from .app import finance_service
+    opened: list = []
+
+    def get_searcher():
         from .rag.search import open_searcher
 
-        searcher = open_searcher()
-        service = finance_service(get_llm_client(cfg), cfg, store, searcher)
+        if not opened:
+            opened.append(open_searcher())
+        return opened[0]
+
+    if args.provider == "fake":
+        service = ChatService(Agent(_demo_llm(), build_registry(), cfg), store)
     else:
-        service = ChatService(Agent(get_llm_client(cfg), build_registry(), cfg), store)
+        from .app import build_service
+
+        service = build_service(args.bot, get_llm_client(cfg), cfg, store, get_searcher)
     reply = None
     try:
         # 신원(user_id)은 설정에서만 온다 — 명령 인자로 받지 않는다
@@ -55,8 +59,8 @@ def cmd_ask(args: argparse.Namespace) -> int:
         return 2
     finally:
         store.close()
-        if searcher:
-            searcher.store.close()
+        for s in opened:
+            s.store.close()
     if reply.status == "error":
         print(f"오류: {reply.answer}", file=sys.stderr)
         return 1
@@ -64,6 +68,8 @@ def cmd_ask(args: argparse.Namespace) -> int:
     if reply.citations:
         print("\n출처:")
         for c in reply.citations:
+            if c["type"] == "tool" and c["source"].get("cycle_id"):
+                c = c | {"tool": f"{c['tool']} · 사이클 {c['source']['cycle_id']}"}
             name = c.get("tool") or f"[{c['n']}] {c['title']} > {c['section']}"
             print(f"- {name} ({c.get('asof') or '기준일 미상'})")
     if args.trace:
@@ -117,6 +123,8 @@ def cmd_search(args: argparse.Namespace) -> int:
 def cmd_eval(args: argparse.Namespace) -> int:
     if args.target == "retrieval":
         from .eval.retrieval import main as run
+    elif args.target == "advisor":
+        from .eval.advisor import main as run
     else:
         from .eval.answer import main as run
     return run(args)
@@ -160,6 +168,8 @@ def main(argv: list[str] | None = None) -> int:
     e.add_argument("--embedder", choices=["bge-m3", "e5"])
     e.add_argument("--misses", action="store_true", help="못 찾은 질문을 보여 준다")
     e = ev.add_parser("answer", help="답변 평가(실제 LLM 호출, 비용 발생)")
+    e.add_argument("--limit", type=int, help="앞에서부터 이만큼만")
+    e = ev.add_parser("advisor", help="투자 비서 평가(Mock DB, 실제 LLM 호출, 비용 발생)")
     e.add_argument("--limit", type=int, help="앞에서부터 이만큼만")
     p.set_defaults(func=cmd_eval)
     p = sub.add_parser("ui", help="Streamlit 화면을 연다")

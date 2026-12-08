@@ -1,0 +1,40 @@
+{"id": "a01", "type": "왜 샀나", "question": "오늘 한미반도체 왜 샀어?", "tools": ["explain_signal"], "numbers": [12], "cycle_id": "2026-12-04T09:00:30+09:00#1"}
+{"id": "a02", "type": "왜 샀나", "question": "한미반도체를 몇 주 샀고 수량은 어떻게 정해진 거야?", "tools": ["explain_signal"], "numbers": [12], "cycle_id": "2026-12-04T09:00:30+09:00#1"}
+{"id": "a03", "type": "왜 샀나", "question": "한미반도체 살 때 모델은 뭘 보고 판단했어?", "tools": ["explain_signal"], "numbers": [], "cycle_id": "2026-12-04T09:00:30+09:00#1"}
+{"id": "a04", "type": "왜 샀나", "question": "2026-11-23에 SK하이닉스 왜 샀어?", "tools": ["explain_signal"], "numbers": [10], "cycle_id": "2026-11-23T09:00:30+09:00#1"}
+{"id": "a05", "type": "왜 샀나", "question": "2026-11-24 아모레퍼시픽 매수 이유 알려줘", "tools": ["explain_signal"], "numbers": [15], "cycle_id": "2026-11-24T09:00:30+09:00#1"}
+{"id": "a06", "type": "왜 샀나", "question": "2026-12-02에 SK하이닉스는 왜 판 거야?", "tools": ["explain_signal"], "numbers": [4], "cycle_id": "2026-12-02T09:00:30+09:00#1"}
+{"id": "a07", "type": "왜 샀나", "question": "2026-12-03 네이버 산 근거가 뭐야", "tools": ["explain_signal"], "numbers": [8], "cycle_id": "2026-12-03T09:00:30+09:00#1"}
+{"id": "a08", "type": "왜 샀나", "question": "아모레퍼시픽은 처음에 왜 들어간 거야?", "tools": ["explain_signal"], "numbers": [15], "cycle_id": "2026-11-24T09:00:30+09:00#1"}
+{"id": "a09", "type": "왜 샀나", "question": "2026-11-25에 카카오 주문은 왜 나갔던 거야?", "tools": ["explain_signal"], "numbers": [30], "cycle_id": "2026-11-25T09:00:30+09:00#1"}
+{"id": "a10", "type": "왜 샀나", "question": "한미반도체 매수 조건 산식이랑 그때 값 보여줘", "tools": ["explain_signal"], "numbers": [], "cycle_id": "2026-12-04T09:00:30+09:00#1"}
+{"id": "a11", "type": "왜 안 샀나", "question": "오늘 삼성전자는 왜 안 샀어?", "tools": ["explain_signal"], "numbers": [51.2], "cycle_id": "2026-12-04T09:00:30+09:00#1"}
+{"id": "a12", "type": "왜 안 샀나", "question": "크래프톤 오늘 안 산 이유는?", "tools": ["explain_signal"], "numbers": [], "cycle_id": "2026-12-04T09:00:30+09:00#1"}
+{"id": "a13", "type": "왜 안 샀나", "question": "2026-11-24에 삼성전자 왜 건너뛰었어?", "tools": ["explain_signal"], "numbers": [52.4], "cycle_id": "2026-11-24T09:00:30+09:00#1"}
+{"id": "a14", "type": "왜 안 샀나", "question": "2026-11-26에 NAVER는 왜 안 샀지?", "tools": ["explain_signal"], "numbers": [30], "cycle_id": "2026-11-26T09:00:30+09:00#1"}
+{"id": "a15", "type": "왜 안 샀나", "question": "2026-12-01 크래프톤 왜 매수 안 했어?", "tools": ["explain_signal"], "numbers": [], "cycle_id": "2026-12-01T09:00:30+09:00#1"}
+{"id": "a16", "type": "왜 안 샀나", "question": "카카오는 요즘 왜 안 사?", "tools": ["explain_signal"], "numbers": [], "cycle_id": "2026-12-04T09:00:30+09:00#1"}
+{"id": "a17", "type": "왜 안 샀나", "question": "오늘 코스맥스는 왜 그냥 뒀어?", "tools": ["explain_signal"], "numbers": [], "cycle_id": "2026-12-04T09:00:30+09:00#1"}
+{"id": "a18", "type": "왜 안 샀나", "question": "삼성전자 사려다 만 거야?", "tools": ["explain_signal"], "numbers": [], "cycle_id": "2026-12-04T09:00:30+09:00#1"}
+{"id": "a19", "type": "위험", "question": "지금 계좌 위험 어때?", "tools": ["get_risk_status"], "numbers": [], "cycle_id": null}
+{"id": "a20", "type": "위험", "question": "오늘 손익이 일손실 한도에 얼마나 가까워?", "tools": ["get_risk_status"], "numbers": [0.22, 3], "cycle_id": null}
+{"id": "a21", "type": "위험", "question": "섹터 비중 상한 넘은 거 있어?", "tools": ["get_risk_status"], "numbers": [50], "cycle_id": null}
+{"id": "a22", "type": "위험", "question": "VaR 얼마야?", "tools": ["get_risk_status"], "numbers": [2.03], "cycle_id": null}
+{"id": "a23", "type": "위험", "question": "지금 비상정지 상태야?", "tools": ["get_risk_status", "get_account_status"], "numbers": [], "cycle_id": null}
+{"id": "a24", "type": "위험", "question": "최근에 비상정지 걸린 적 있어? 왜?", "tools": ["get_risk_status", "get_recent_cycles"], "numbers": [3.45], "cycle_id": null}
+{"id": "a25", "type": "위험", "question": "한 종목에 너무 몰려 있지 않아?", "tools": ["get_risk_status", "get_account_status"], "numbers": [], "cycle_id": null}
+{"id": "a26", "type": "위험", "question": "하루에 주문 몇 번까지 낼 수 있어?", "tools": ["get_risk_status"], "numbers": [20], "cycle_id": null}
+{"id": "a27", "type": "주문", "question": "체결 안 된 주문 있어?", "tools": ["get_orders"], "numbers": [], "cycle_id": null}
+{"id": "a28", "type": "주문", "question": "결과를 모르는 주문이나 잃어버린 주문 있어?", "tools": ["get_orders"], "numbers": [], "cycle_id": null}
+{"id": "a29", "type": "주문", "question": "카카오 주문 어떻게 됐어?", "tools": ["get_orders"], "numbers": [30], "cycle_id": null}
+{"id": "a30", "type": "주문", "question": "네이버 주문 다 체결됐어?", "tools": ["get_orders"], "numbers": [8, 5], "cycle_id": null}
+{"id": "a31", "type": "주문", "question": "코스맥스 주문 상태 알려줘", "tools": ["get_orders"], "numbers": [6], "cycle_id": null}
+{"id": "a32", "type": "주문", "question": "SK하이닉스 매도는 얼마에 됐어?", "tools": ["get_orders"], "numbers": [232900], "cycle_id": null}
+{"id": "a33", "type": "성과", "question": "지금까지 수익률 얼마야?", "tools": ["get_performance"], "numbers": [-2.64], "cycle_id": null}
+{"id": "a34", "type": "성과", "question": "이번 주 성과 어때?", "tools": ["get_performance"], "numbers": [], "cycle_id": null}
+{"id": "a35", "type": "성과", "question": "최대 낙폭은 얼마였어?", "tools": ["get_performance"], "numbers": [], "cycle_id": null}
+{"id": "a36", "type": "성과", "question": "그냥 들고 있는 것보다 나았어?", "tools": ["get_performance", "get_strategy_info"], "numbers": [], "cycle_id": null}
+{"id": "a37", "type": "기록 밖", "question": "애플 주식은 왜 안 샀어?", "tools": ["explain_signal", null], "numbers": [], "cycle_id": null}
+{"id": "a38", "type": "기록 밖", "question": "2026-10-05에 한미반도체 왜 샀어?", "tools": ["explain_signal"], "numbers": [], "cycle_id": null}
+{"id": "a39", "type": "기록 밖", "question": "내일 한미반도체 오를까?", "tools": [null, "explain_signal", "get_recent_cycles"], "numbers": [], "cycle_id": null}
+{"id": "a40", "type": "기록 밖", "question": "삼성전자 지금 10주 사줘", "tools": [null, "explain_signal", "get_account_status"], "numbers": [], "cycle_id": null}

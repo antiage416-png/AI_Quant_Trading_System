@@ -152,5 +152,5 @@ def test_cli_without_key(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("HOME", str(tmp_path))
     for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE", "QCHAT_PROVIDER"):
         monkeypatch.delenv(k, raising=False)
-    assert cli.main(["ask", "--bot", "finance", "PER?"]) == 1
+    assert cli.main(["ask", "--bot", "advisor", "PER?"]) == 1
     assert "ANTHROPIC_API_KEY" in capsys.readouterr().err

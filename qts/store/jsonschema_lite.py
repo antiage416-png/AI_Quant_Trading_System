@@ -1,7 +1,7 @@
 """의존성 없는 JSON Schema(2020-12) 부분 검증기 — 사이클 로그 스키마(docs/schema/cycle_log.schema.json) 검증용.
 
 지원 키워드: type(문자열·목록), properties, required, additionalProperties(bool·스키마), items, enum, const, minimum,
-maximum, pattern, minLength, minItems, maxItems, 그리고 주석용 $schema·$id·title·description·$comment.
+maximum, pattern, minLength, maxLength, minItems, maxItems, 그리고 주석용 $schema·$id·title·description·$comment.
 모르는 키워드가 스키마에 있으면 SchemaError — 검증을 조용히 건너뛰지 않는다(스키마를 고칠 때 이 목록도 같이 늘린다).
 `jsonschema` 패키지가 설치돼 있으면 테스트가 두 검증기 결과를 함께 확인한다.
 """
@@ -24,6 +24,7 @@ _KEYWORDS = {
     "maximum",
     "pattern",
     "minLength",
+    "maxLength",
     "minItems",
     "maxItems",
 }
@@ -93,6 +94,8 @@ def iter_errors(value: Any, schema: Any, path: str = "$"):
             yield f"{path}: {value!r} 가 패턴 {schema['pattern']} 과 맞지 않음"
         if "minLength" in schema and len(value) < schema["minLength"]:
             yield f"{path}: 길이 {len(value)} < {schema['minLength']}"
+        if "maxLength" in schema and len(value) > schema["maxLength"]:
+            yield f"{path}: 길이 {len(value)} > {schema['maxLength']}"
     if isinstance(value, dict):
         for key in schema.get("required") or []:
             if key not in value:

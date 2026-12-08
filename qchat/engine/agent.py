@@ -251,7 +251,7 @@ class Agent:
             rec.step("tool", t, **record)
             if result.ok:
                 cite = {"type": "tool", "tool": call.name, "source": result.output["source"]}
-                rec.citations.append(cite | {"asof": result.output["asof"]})
+                rec.citations.append(cite | {"asof": result.output["asof"], "output": result.output})
             block = {"type": "tool_result", "tool_use_id": call.id, "content": result.content}
             blocks.append(block if result.ok else block | {"is_error": True})
         force = state["iteration"] >= self.cfg.max_iterations

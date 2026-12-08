@@ -6,6 +6,7 @@ dict/list 를 돌려준다. 쓰기는 하지 않는다(open_readonly 는 SQLite 
   account_status(db)                 계좌 요약(live = 마지막 사이클의 브로커 잔고, paper = 가상 장부)
   risk_status(db)                    비상정지·일손실·일 주문 수·미체결·LOST·최근 알림·위험 지표(VaR/CVaR·HHI·위험 기여도)
   recent_cycles(db, limit)           최근 사이클 로그(스키마 v1 키만, compact)
+  find_cycles(db, symbol, date)      종목·날짜로 찾은 실제 사이클(dry-run 제외)
   orders(db, status, symbol, since)  주문 목록(상태 기계 대문자 상태로 통일)
   performance(db, start, end)        스냅샷 기반 수익률·MDD + 체결·슬리피지 요약
   rebalance_history(db, limit)       리밸런싱 코어 이력(before/target/after 비중 + 주문)
@@ -263,6 +264,30 @@ def recent_cycles(db, limit: int = 5, compact: bool = True) -> list[dict]:
     return out
 
 
+def find_cycles(db, symbol: str | None = None, date: str | None = None, limit: int = 20) -> list[dict]:
+    """실제(dry-run 아님) 사이클을 최신 → 과거로. symbol = 그 종목을 판단한 사이클만, date = KST 날짜(YYYY-MM-DD).
+
+    사이클 로그 스키마가 생기기 전 기록(candidates 없음)은 symbol 로는 찾을 수 없다.
+    """
+    sql = "SELECT payload FROM cycles WHERE user_id = ? AND dry_run = 0"
+    params: list = [db.user_id]
+    if date:
+        sql += " AND substr(cycle_id, 1, 10) = ?"
+        params.append(date)
+    out = []
+    for r in db.conn.execute(sql + " ORDER BY id DESC", params):
+        p = json.loads(r["payload"])
+        cands = p.get("candidates") or []
+        if symbol:
+            cands = [c for c in cands if c.get("symbol") == symbol]
+            if not cands:
+                continue
+        out.append({k: p.get(k) for k in V1_KEYS} | {"time": p.get("time"), "note": p.get("note"), "candidates": cands})
+        if len(out) >= int(limit):
+            break
+    return out
+
+
 # ── 성과 ────────────────────────────────────────────────────────────────
 def performance(db, start: str | None = None, end: str | None = None) -> dict:
     sql = "SELECT date, total_equity, cash, holdings_value FROM snapshots WHERE user_id = ?"
@@ -285,7 +310,13 @@ def performance(db, start: str | None = None, end: str | None = None) -> dict:
         for i in range(1, len(equity))
         if equity[i - 1] > 0
     ]
-    fills = [o for o in orders(db, status=O.FILLED, limit=10_000) if o["environment"] != "paper" or o["fill_source"]]
+    fills = [
+        o
+        for o in orders(db, status=O.FILLED, limit=10_000)
+        if (o["environment"] != "paper" or o["fill_source"])
+        and (not start or O.kst_date(o["created_at"]) >= start)
+        and (not end or O.kst_date(o["created_at"]) <= end)
+    ]
     slips = [o["slippage_pct"] for o in fills if o["slippage_pct"] is not None]
     return {
         "start": snaps[0]["date"] if snaps else None,
@@ -382,6 +413,7 @@ def strategy_info(db, strategy_id: str | None = None) -> dict:
 __all__ = [
     "ReadOnlyDB",
     "account_status",
+    "find_cycles",
     "open_readonly",
     "orders",
     "performance",

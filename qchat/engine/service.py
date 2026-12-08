@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 from ..llm.base import LLMError
 from ..masking import mask
+from ..rag.store import RagError
 from ..store import ChatStore
 from . import prompts
 from .agent import Agent, Recorder
@@ -71,7 +72,7 @@ class ChatService:
                     result = ev["result"]
                 else:
                     yield ev
-        except (LLMError, QuestionError) as e:
+        except (LLMError, QuestionError, RagError) as e:
             failure = str(e)
         except Exception as e:
             failure = f"내부 오류: {type(e).__name__}: {mask(str(e))}"

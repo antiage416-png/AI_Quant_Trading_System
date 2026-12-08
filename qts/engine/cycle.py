@@ -466,7 +466,14 @@ def _score_spec(ctx: CycleContext, state: LoadedState, snap: MarketSnapshot, can
                     f"전략 {spec.id} v{spec.version}: entry={bool(sig.entry.iloc[-1])} exit={bool(sig.exit.iloc[-1])}",
                     decision.reason,
                 ],
-                basis=signal_basis(ind),
+                # 산식 원문과 값도 남긴다: 나중에 스펙이 바뀌어도 그때의 판단을 설명할 수 있다(챗봇 explain_signal)
+                basis={
+                    **signal_basis(ind),
+                    "entry_expr": spec.entry,
+                    "exit_expr": spec.exit,
+                    "params": dict(spec.params),
+                    "variables": spec_signal.expr_variables(df, spec),
+                },
                 state=st,
                 sell_ratio=1.0,  # 상태 신호 청산은 전량(백테스트 엔진과 같음)
                 entry=bool(sig.entry.iloc[-1]),

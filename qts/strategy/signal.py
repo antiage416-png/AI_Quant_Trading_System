@@ -13,13 +13,14 @@ ML 점수(§4.3 ①안: 규칙 = 후보 필터, ML = 순위·수량 가중)는 `
 
 from __future__ import annotations
 
+import ast
 from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
 
 from ..data.panel import PricePanel
-from ..features.formula import Evaluator, frame_from_panel
+from ..features.formula import Evaluator, FormulaError, frame_from_panel
 from .spec import StrategySpec
 
 
@@ -46,6 +47,30 @@ def symbol_signals(df: pd.DataFrame, spec: StrategySpec) -> SymbolSignals:
     exit_ = ev.condition(spec.exit)
     score = ev.series(spec.indicator) if spec.indicator else pd.Series(np.nan, index=df.index)
     return SymbolSignals(entry, exit_, state_series(entry, exit_), score)
+
+
+def expr_variables(df: pd.DataFrame, spec: StrategySpec, limit: int = 12) -> dict[str, float | None]:
+    """entry·exit 산식이 비교한 식과 그 마지막 봉 값(예: {"sma(close, short)": 70100.0}). 기록용 — 판단에는 쓰지 않는다."""
+    ev = Evaluator(df, spec.params)
+    out: dict[str, float | None] = {}
+    for text in (spec.entry, spec.exit):
+        for node in ast.walk(ast.parse(text, mode="eval")):
+            if isinstance(node, ast.Compare):
+                parts = [node.left, *node.comparators]
+            elif isinstance(node, ast.Call) and getattr(node.func, "id", "") in ("crossover", "crossunder"):
+                parts = node.args
+            else:
+                continue
+            for part in parts:
+                name = ast.unparse(part)
+                if isinstance(part, ast.Constant) or name in out or len(out) >= limit:
+                    continue
+                try:
+                    v = float(ev.series(name).iloc[-1])
+                except (FormulaError, ValueError, TypeError):
+                    continue
+                out[name] = round(v, 4) if np.isfinite(v) else None
+    return out
 
 
 def in_universe(spec: StrategySpec, symbols: list[str], strict: bool = True) -> list[str]:

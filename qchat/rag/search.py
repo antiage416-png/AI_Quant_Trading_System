@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import functools
 from dataclasses import dataclass
 
 from .query import Synonyms, normalize, query_tokens, tokenize
 from .store import PUBLIC, RagStore
+
+
+@functools.lru_cache(maxsize=4096)
+def _words(body: str) -> frozenset[str]:
+    return frozenset(tokenize(body))
 
 
 @dataclass(frozen=True)
@@ -54,12 +60,12 @@ class Searcher:
         score_vec |= self.store.vector_scores(v, [c for c in rrf if c not in score_vec])
         rows = self.store.get_chunks(list(rrf), owner)
         out: list[Hit] = []
-        seen: list[set[str]] = []
+        seen: list[frozenset[str]] = []
         for cid in sorted(rrf, key=lambda c: (-rrf[c], -score_vec.get(c, 0.0), c)):
             r = rows.get(cid)
             if r is None or score_vec.get(cid, 0.0) < min_score:
                 continue
-            words = set(tokenize(r["body"]))  # 코퍼스에 같은 글이 여러 문서에 실려 있다 → 거의 같은 청크는 하나만
+            words = _words(r["body"])  # 코퍼스에 같은 글이 여러 문서에 실려 있다 → 거의 같은 청크는 하나만
             if any(len(words & w) >= s["duplicate_jaccard"] * max(len(words | w), 1) for w in seen):
                 continue
             seen.append(words)

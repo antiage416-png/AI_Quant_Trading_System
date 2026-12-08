@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 
+import numpy as np
 import pytest
 from rag_fakes import DOCS, FakeEmbedder, count, make_searcher
 
@@ -12,6 +13,7 @@ import qts.config
 from qchat.eval.rag_questions import Q, build
 from qchat.eval.retrieval import metrics
 from qchat.rag.chunk import chunk_document, parse_sections, split_table
+from qchat.rag.embed import check_vectors
 from qchat.rag.ingest import ingest_corpus, is_volatile, load_manifest
 from qchat.rag.query import Synonyms, normalize, query_tokens
 from qchat.rag.store import ReindexRequired, chunk_id, document_id
@@ -244,3 +246,12 @@ def test_fake_embedder_is_test_only():
     for p in (qts.config.BASE_DIR / "qchat").rglob("*.py"):
         assert "FakeEmbedder" not in p.read_text(encoding="utf-8"), p
     assert FakeEmbedder.__module__ == "rag_fakes"
+
+
+def test_broken_model_is_rejected():
+    """실제로 겪은 일: 가중치 파일이 깨져 모든 문장이 같은 벡터가 됐고, 그대로 색인됐다."""
+    with pytest.raises(RuntimeError, match="구분하지 못"):
+        check_vectors(np.array([[1.0, 0.0], [1.0, 0.0]]), "m")
+    with pytest.raises(RuntimeError):
+        check_vectors(np.array([[np.nan, 0.0], [1.0, 0.0]]), "m")
+    check_vectors(np.array([[1.0, 0.0], [0.6, 0.8]]), "m")

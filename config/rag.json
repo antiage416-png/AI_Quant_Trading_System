@@ -3,8 +3,8 @@
   "corpus_dir": "corpus/finance",
   "embedder": "bge-m3",
   "embedders": {
-    "bge-m3": {"model": "BAAI/bge-m3", "dim": 1024, "query_prefix": "", "passage_prefix": "", "min_score": 0.5},
-    "e5": {"model": "intfloat/multilingual-e5-large", "dim": 1024, "query_prefix": "query: ", "passage_prefix": "passage: ", "min_score": 0.8}
+    "bge-m3": {"model": "BAAI/bge-m3", "dim": 1024, "query_prefix": "", "passage_prefix": "", "min_score": 0.5, "query_threads": 1},
+    "e5": {"model": "intfloat/multilingual-e5-large", "dim": 1024, "query_prefix": "query: ", "passage_prefix": "passage: ", "min_score": 0.8, "query_threads": 1}
   },
   "tokenizer": "BAAI/bge-m3",
   "chunk": {"min_tokens": 300, "max_tokens": 500, "overlap_tokens": 50},

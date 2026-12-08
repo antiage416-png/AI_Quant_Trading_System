@@ -1,8 +1,8 @@
-"""투자 비서 도구 7개. 각 함수 = qts.store.queries 호출 + 직렬화 + 요약 한 문장."""
+"""투자 비서 도구 10개. 각 함수 = qts.store.queries 호출 + 직렬화 + 요약 한 문장."""
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from qts.broker import orders as O
 from qts.data.universe import STOCK_MAP
@@ -12,9 +12,10 @@ from qts.strategy import spec as specs
 
 from ...engine.context import ServerContext
 from ...engine.tools import ToolInputError
-from .data import TradingData, kst_day, kst_iso, name_of, neutral, num, out, parse_date, resolve_symbol
+from . import patterns
+from .data import CLOSE, KST, TradingData, kst_day, kst_iso, name_of, neutral, num, out, parse_date, resolve_symbol
 
-SHAP_NOTE = "모델이 이렇게 판단한 요인이며, 주가가 오르거나 내릴 이유가 아닙니다."
+SHAP_NOTE = "모델 판단 요인일 뿐이며, 주가가 오르거나 내릴 이유가 아닙니다."
 ORDER_STATUS = {
     "PENDING": "전송 전",
     "ACCEPTED": "접수됨, 미체결",
@@ -493,3 +494,105 @@ def get_strategy_info(td: TradingData, ctx: ServerContext, spec_id: str | None =
     if data["model"]:
         summary += f" 최근 ML 모델은 {data['model'].get('adopted_text') or '상태 미상'}."
     return out("get_strategy_info", data, summary, acc["asof"], spec_id=data["spec_id"])
+
+
+# ── 차트 모양 ───────────────────────────────────────────────────────────
+def get_chart_patterns(td: TradingData, ctx: ServerContext, symbol: str) -> dict:
+    sym = resolve_symbol(symbol)
+    name, got = name_of(sym), td.candles(sym)
+    now = td.clock().astimezone(KST)
+    bars = got.get("candles") or []
+    if (now.hour, now.minute) < CLOSE:  # 아직 끝나지 않은 오늘 봉은 모양이 정해지지 않았다
+        bars = [b for b in bars if datetime.fromtimestamp(b["time"], KST).date() < now.date()]
+    data = patterns.summarize(bars)
+    source = got.get("source") or "unknown"
+    if data is None:
+        return out("get_chart_patterns", None, f"{name}: 시세가 모자라 차트 모양을 찾지 못했습니다.", "", market=source)
+    data = {"symbol": sym, "name": name} | data
+    if source == "mock":
+        data["mock_warning"] = "가짜 시세(mock)로 계산한 결과입니다. 실제 시장과 다릅니다."
+    warn = _warn(data, td.stale_warning(data["price_date"]))
+    found = [f"{p['name']}({p['date']})" for p in data["candle_patterns"]]
+    found += [f"{g['name']} {g['gap_pct']}%({g['date']})" for g in data["gaps"]]
+    found += data["events"]
+    text = f"{name}의 {data['price_date']} 일봉 기준: {', '.join(found[:4]) or '눈에 띄는 모양 없음'}. {patterns.NOTE}"
+    text += f" 주의: {data['mock_warning']}" if source == "mock" else ""
+    return out("get_chart_patterns", data, text + warn, data["price_date"], market=source)
+
+
+# ── 뉴스 감성 ───────────────────────────────────────────────────────────
+NEWS_STALE_HOURS = 72
+NEWS_NOTE = "뉴스 제목의 어조를 모델이 매긴 점수(-1~1)이며 주가 전망이 아니고, 매매 판단에도 쓰이지 않습니다."
+
+
+def get_news_sentiment(td: TradingData, ctx: ServerContext, symbol: str) -> dict:
+    """감성 이력은 트레이딩 M7-C 가 만든다. queries.news_sentiment(db, symbol) 은 최신순
+    [{"date", "score", "n", "model", "collected_at"}] 을 돌려주기로 한다. 아직 없으면 '기록 없음'."""
+    sym = resolve_symbol(symbol)
+    name, query = name_of(sym), getattr(Q, "news_sentiment", None)
+    rows = []
+    if query:
+        with td.open(ctx.user_id) as db:
+            rows = query(db, sym)
+    if not rows:
+        return out("get_news_sentiment", None, f"{name}: 뉴스 감성을 수집한 기록이 없습니다.", "")
+    keep = [{k: r[k] for k in ("date", "n", "model", "collected_at")} | {"score": num(r["score"], 3)} for r in rows[:5]]
+    last = keep[0]
+    data = {"symbol": sym, "name": name, "n": last["n"], "collected_at": kst_iso(last["collected_at"]), "days": keep}
+    data["note"] = NEWS_NOTE
+    age = td.clock() - datetime.fromisoformat(data["collected_at"])
+    hours = int(age.total_seconds() // 3600)
+    warn = _warn(data, f"수집한 지 {hours}시간이 지났습니다." if hours > NEWS_STALE_HOURS else None)
+    text = f"{name}의 {last['date']} 뉴스 감성 {last['score']} (기사 {last['n']}건, 수집 {data['collected_at'][:16]}). {NEWS_NOTE}"
+    return out("get_news_sentiment", data, text + warn, last["collected_at"])
+
+
+# ── 리밸런싱 ────────────────────────────────────────────────────────────
+REBALANCE_STATUS = {
+    "proposed": "제안됨, 승인 대기",
+    "placing_sells": "매도 주문 중",
+    "selling": "매도 체결 대기",
+    "placing_buys": "매수 주문 중",
+    "buying": "매수 체결 대기",
+    "done": "끝남",
+    "incomplete": "일부만 체결되고 끝남",
+    "failed": "실패",
+    "rejected": "거절됨",
+    "expired": "승인 기한이 지남",
+}
+REBALANCE_METHOD = {"erc": "위험 기여도 균등", "inverse_vol": "역변동성", "min_variance": "최소분산"}
+
+
+def get_rebalance_history(td: TradingData, ctx: ServerContext, n: int = 3) -> dict:
+    with td.open(ctx.user_id) as db:
+        runs = Q.rebalance_history(db, n)
+    rows = []
+    for r in runs:
+        weights = []
+        for s in sorted({*r["before"], *r["target"], *(r["after"] or {})}):
+            w = {k: num((r[k] or {}).get(s, 0)) if r[k] is not None else None for k in ("before", "target", "after")}
+            weights.append({"name": "현금" if s == "CASH" else name_of(s), **{f"{k}_pct": v for k, v in w.items()}})
+        weights.sort(key=lambda w: -(w["target_pct"] or 0))
+        rows.append(
+            {
+                "id": r["id"],
+                "created_at": kst_iso(r["created_at"]),
+                "finished_at": kst_iso(r["finished_at"]),
+                "status": r["status"],
+                "status_text": REBALANCE_STATUS.get(r["status"], r["status"]),
+                "trigger": r["trigger"],
+                "method": REBALANCE_METHOD.get(r["method"], r["method"]),
+                "max_drift_pct": num(r["max_drift_pct"]),
+                "core_value": num(r["nav"]),
+                "weights": weights,
+                "proposed_count": len(r["proposed_orders"]),
+                "order_count": len(r["orders"]),
+                "filled_count": sum(o["status"] == "FILLED" for o in r["orders"]),
+                "note": r["note"],
+            }
+        )
+    if not rows:
+        return out("get_rebalance_history", [], "리밸런싱 기록이 없습니다.", "")
+    last = rows[0]
+    text = f"최근 리밸런싱 #{last['id']}({last['created_at'][:10]})은 '{last['status_text']}' 상태이고, 목표와 가장 많이 벌어진 종목의 차이는 {last['max_drift_pct']}%p 였습니다."
+    return out("get_rebalance_history", rows, text, runs[0]["created_at"])

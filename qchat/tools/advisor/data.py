@@ -47,9 +47,20 @@ class TradingData:
         clock: Callable[[], datetime] = now_kst,
         spec_root: Path | None = None,
         model_root: Path | None = None,
+        candles: Callable[[str], dict] | None = None,
     ):
         self.db_path, self.sector_cap_pct, self.clock = Path(db_path), sector_cap_pct, clock
         self.spec_root, self.model_root = spec_root, model_root
+        self._candles = candles
+
+    def candles(self, symbol: str) -> dict:
+        """일봉. qts 시세 캐시(없으면 Yahoo)를 쓴다 — 증권사(KIS) API 는 부르지 않는다."""
+        if self._candles:
+            return self._candles(symbol)
+        from qts.config import Settings
+        from qts.data.market_data import MarketData
+
+        return MarketData(Settings.from_env(), kis_client=None).daily_candles(symbol)
 
     @contextmanager
     def open(self, user_id: str) -> Iterator[Q.ReadOnlyDB]:

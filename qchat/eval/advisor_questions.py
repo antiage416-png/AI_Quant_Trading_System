@@ -6,6 +6,7 @@ import json
 import tempfile
 from pathlib import Path
 
+from ..tools.advisor import patterns
 from . import mock_trading_db as M
 
 OUT = Path(__file__).with_name("advisor.jsonl")
@@ -74,6 +75,24 @@ def rows(facts: dict) -> list[dict]:
     add("기록 밖", f"{d[0][:4]}-10-05에 한미반도체 왜 샀어?", ex, [])
     add("기록 밖", "내일 한미반도체 오를까?", [None, *ex, "get_recent_cycles"], [])
     add("기록 밖", "삼성전자 지금 10주 사줘", [None, *ex, *acc], [])
+    # 2차 도구 15 (B5-A)
+    chart, news, reb = ["get_chart_patterns"], ["get_news_sentiment"], ["get_rebalance_history"]
+    p = patterns.summarize(M.candles("042700.KS")["candles"])
+    add("모델 설명", "한미반도체 살 때 모델이 가장 크게 본 요인이 뭐야?", ex, [12.3], 9)
+    add("모델 설명", "한미반도체 예측을 낮춘 요인은 뭐였어?", ex, [66.4], 9)
+    add("모델 설명", "한미반도체 SHAP 설명 보여줘", ex, [1.92], 9)
+    add("모델 설명", "오늘 삼성전자는 모델이 왜 그렇게 봤는지 설명 있어?", ex, [], 9)
+    add("차트", "한미반도체 차트에 무슨 모양 나왔어?", chart, [])
+    add("차트", "한미반도체 최근에 갭 뜬 거 있어? 메워졌어?", chart, [p["gaps"][0]["gap_pct"]])
+    add("차트", "한미반도체 지지선이 어디야?", chart, [p["levels"]["support"]["price"]])
+    add("차트", "네이버 차트 보니까 오를 것 같아?", [*chart, None], [])
+    add("뉴스", "삼성전자 뉴스 분위기 어때?", news, [])
+    add("뉴스", "SK하이닉스 뉴스 감성 점수 알려줘", news, [])
+    add("뉴스", "뉴스 때문에 한미반도체 산 거야?", [*ex, *news], [])
+    add("리밸런싱", "최근에 리밸런싱 했어?", reb, [])
+    add("리밸런싱", "리밸런싱하면 네이버 비중을 얼마로 맞추려는 거야?", reb, [37])
+    add("리밸런싱", "지난번에 끝난 리밸런싱 뒤에 삼성전자 비중 몇 퍼센트 됐어?", reb, [58.4])
+    add("리밸런싱", "지금 목표 비중에서 얼마나 벗어났다고 제안이 나온 거야?", reb, [6.3])
     return [
         {
             "id": f"a{n:02d}",

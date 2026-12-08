@@ -70,6 +70,24 @@ SPECS = [
         },
         [],
     ),
+    (
+        "get_chart_patterns",
+        "한 종목의 일봉 차트 모양: 최근 캔들 모양, 갭, 지지·저항, 이동평균 교차. 시스템의 매매 이유가 아니다(그건 explain_signal).",
+        {"symbol": _SYMBOL},
+        ["symbol"],
+    ),
+    (
+        "get_news_sentiment",
+        "한 종목의 뉴스 감성 점수 기록: 점수, 기사 수, 수집 시각. 기록이 없을 수 있다.",
+        {"symbol": _SYMBOL},
+        ["symbol"],
+    ),
+    (
+        "get_rebalance_history",
+        "리밸런싱 코어의 이력: 상태, 전·목표·후 비중, 주문 수. '최근에 리밸런싱 했어?'에 쓴다.",
+        {"n": _N | {"description": "보여 줄 횟수(기본 3)"}},
+        [],
+    ),
 ]
 TOOL_NAMES = [s[0] for s in SPECS] + ["search_docs"]
 

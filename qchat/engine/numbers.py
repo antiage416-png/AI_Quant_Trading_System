@@ -80,6 +80,8 @@ def tool_data(evidence: Evidence) -> list[dict]:
     return out
 
 
+_SHAP = re.compile(r"SHAP|기여(?:도|값|했|한)|예측을\s*(?:높|낮|올|내)", re.I)
+_FILLED = re.compile(r"갭[^.\n]{0,20}메[워우]")
 _COLUMNS = 6
 
 
@@ -123,6 +125,10 @@ class AdvisorChecker:
         ]
         if ids and not any(i in answer for i in ids):
             bad.append(f"이유를 설명하면서 cycle_id 를 적지 않음(예: {ids[-1]})")
+        if _SHAP.search(answer) and "판단 요인" not in answer:
+            bad.append("모델 설명을 하면서 '모델 판단 요인'이라는 말을 쓰지 않음")
+        if _FILLED.search(answer) and "사후 판정" not in answer:
+            bad.append("갭이 메워졌다고 하면서 '사후 판정'이라고 밝히지 않음")
         if not bad:
             return CheckResult(True)
         return CheckResult(False, bad, raw_answer(evidence))

@@ -66,7 +66,8 @@ def test_trading_db_cannot_be_written(td):
 
 def test_every_tool_leaves_db_untouched(td):
     before = td.db_path.read_bytes()
-    args = {"explain_signal": {"symbol": "삼성전자"}}
+    one = {"symbol": "삼성전자"}
+    args = {"explain_signal": one, "get_chart_patterns": one, "get_news_sentiment": one}
     for name in TOOL_NAMES[:-1]:
         assert "error" not in call(td, name, **args.get(name, {})), name
     assert td.db_path.read_bytes() == before
@@ -74,7 +75,7 @@ def test_every_tool_leaves_db_untouched(td):
 
 def test_registry_has_only_read_tools(td):
     reg = build_registry(td, lambda: None)
-    assert set(reg.for_bot("advisor")) == set(TOOL_NAMES) and len(TOOL_NAMES) == 8
+    assert set(reg.for_bot("advisor")) == set(TOOL_NAMES) and len(TOOL_NAMES) == 11
     assert reg.for_bot("finance") == {}
     for name, tool in reg.for_bot("advisor").items():
         assert re.match(r"(get|explain|search)_", name)
@@ -224,8 +225,9 @@ def test_old_cycle_format_does_not_break(tmp_path):
     s = Store(tmp_path / "qts.db", "local", 10_000_000)
     s.append_cycle({"time": "2026-12-04 02:44:22", "trades": [], "risk": {"skipped": []}})
     s.close()
-    t = TradingData(tmp_path / "qts.db", clock=lambda: M.NOW)
-    args = {"explain_signal": {"symbol": "삼성전자"}}
+    t = TradingData(tmp_path / "qts.db", clock=lambda: M.NOW, candles=M.candles)
+    one = {"symbol": "삼성전자"}
+    args = {"explain_signal": one, "get_chart_patterns": one, "get_news_sentiment": one}
     for name in TOOL_NAMES[:-1]:
         assert "error" not in call(t, name, **args.get(name, {})), name
     assert "옛 형식" in call(t, "get_recent_cycles")["data"]["cycles"][0]["note"]
@@ -337,10 +339,21 @@ def test_eval_set(tmp_path):
 
     data = load()
     n = Counter(r["type"] for r in data)
-    assert n == {"왜 샀나": 10, "왜 안 샀나": 8, "위험": 8, "주문": 6, "성과": 4, "기록 밖": 4}
+    assert n == {
+        "왜 샀나": 10,
+        "왜 안 샀나": 8,
+        "위험": 8,
+        "주문": 6,
+        "성과": 4,
+        "기록 밖": 4,
+        "모델 설명": 4,
+        "차트": 4,
+        "뉴스": 3,
+        "리밸런싱": 4,
+    }
     assert data == json.loads(json.dumps(rows(M.build(tmp_path / "q.db"))))  # 파일이 Mock DB 와 맞는다
     assert {t for r in data for t in r["tools"] if t} <= set(TOOL_NAMES)
-    assert all(r["cycle_id"] for r in data if r["type"].startswith("왜"))
+    assert all(r["cycle_id"] for r in data if r["type"].startswith("왜") or r["type"] == "모델 설명")
 
 
 def test_eval_answers_are_reachable(td):
@@ -360,6 +373,8 @@ def test_eval_answers_are_reachable(td):
                     {"date": (day.group(0) if day else r["cycle_id"][:10])} if r["cycle_id"] or day else {}
                 )
                 texts.append(json.dumps(call(td, tool, **args), ensure_ascii=False))
+            elif tool in ("get_chart_patterns", "get_news_sentiment"):
+                texts.append(json.dumps(call(td, tool, symbol=sym), ensure_ascii=False))
             elif tool == "get_performance":
                 texts.append(json.dumps(call(td, tool, period="all"), ensure_ascii=False))
             else:

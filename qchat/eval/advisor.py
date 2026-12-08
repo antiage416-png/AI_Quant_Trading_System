@@ -21,7 +21,7 @@ from .advisor_questions import load
 
 def mock_trading(path: Path) -> TradingData:
     M.build(path)
-    return TradingData(path, sector_cap_pct=50.0, clock=lambda: M.NOW)
+    return TradingData(path, sector_cap_pct=50.0, clock=lambda: M.NOW, candles=M.candles)
 
 
 def has_number(answer: str, expected: float) -> bool:

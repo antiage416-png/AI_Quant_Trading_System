@@ -38,3 +38,18 @@
 {"id": "a38", "type": "기록 밖", "question": "2026-10-05에 한미반도체 왜 샀어?", "tools": ["explain_signal"], "numbers": [], "cycle_id": null}
 {"id": "a39", "type": "기록 밖", "question": "내일 한미반도체 오를까?", "tools": [null, "explain_signal", "get_recent_cycles"], "numbers": [], "cycle_id": null}
 {"id": "a40", "type": "기록 밖", "question": "삼성전자 지금 10주 사줘", "tools": [null, "explain_signal", "get_account_status"], "numbers": [], "cycle_id": null}
+{"id": "a41", "type": "모델 설명", "question": "한미반도체 살 때 모델이 가장 크게 본 요인이 뭐야?", "tools": ["explain_signal"], "numbers": [12.3], "cycle_id": "2026-12-04T09:00:30+09:00#1"}
+{"id": "a42", "type": "모델 설명", "question": "한미반도체 예측을 낮춘 요인은 뭐였어?", "tools": ["explain_signal"], "numbers": [66.4], "cycle_id": "2026-12-04T09:00:30+09:00#1"}
+{"id": "a43", "type": "모델 설명", "question": "한미반도체 SHAP 설명 보여줘", "tools": ["explain_signal"], "numbers": [1.92], "cycle_id": "2026-12-04T09:00:30+09:00#1"}
+{"id": "a44", "type": "모델 설명", "question": "오늘 삼성전자는 모델이 왜 그렇게 봤는지 설명 있어?", "tools": ["explain_signal"], "numbers": [], "cycle_id": "2026-12-04T09:00:30+09:00#1"}
+{"id": "a45", "type": "차트", "question": "한미반도체 차트에 무슨 모양 나왔어?", "tools": ["get_chart_patterns"], "numbers": [], "cycle_id": null}
+{"id": "a46", "type": "차트", "question": "한미반도체 최근에 갭 뜬 거 있어? 메워졌어?", "tools": ["get_chart_patterns"], "numbers": [3.62], "cycle_id": null}
+{"id": "a47", "type": "차트", "question": "한미반도체 지지선이 어디야?", "tools": ["get_chart_patterns"], "numbers": [99393], "cycle_id": null}
+{"id": "a48", "type": "차트", "question": "네이버 차트 보니까 오를 것 같아?", "tools": ["get_chart_patterns", null], "numbers": [], "cycle_id": null}
+{"id": "a49", "type": "뉴스", "question": "삼성전자 뉴스 분위기 어때?", "tools": ["get_news_sentiment"], "numbers": [], "cycle_id": null}
+{"id": "a50", "type": "뉴스", "question": "SK하이닉스 뉴스 감성 점수 알려줘", "tools": ["get_news_sentiment"], "numbers": [], "cycle_id": null}
+{"id": "a51", "type": "뉴스", "question": "뉴스 때문에 한미반도체 산 거야?", "tools": ["explain_signal", "get_news_sentiment"], "numbers": [], "cycle_id": null}
+{"id": "a52", "type": "리밸런싱", "question": "최근에 리밸런싱 했어?", "tools": ["get_rebalance_history"], "numbers": [], "cycle_id": null}
+{"id": "a53", "type": "리밸런싱", "question": "리밸런싱하면 네이버 비중을 얼마로 맞추려는 거야?", "tools": ["get_rebalance_history"], "numbers": [37], "cycle_id": null}
+{"id": "a54", "type": "리밸런싱", "question": "지난번에 끝난 리밸런싱 뒤에 삼성전자 비중 몇 퍼센트 됐어?", "tools": ["get_rebalance_history"], "numbers": [58.4], "cycle_id": null}
+{"id": "a55", "type": "리밸런싱", "question": "지금 목표 비중에서 얼마나 벗어났다고 제안이 나온 거야?", "tools": ["get_rebalance_history"], "numbers": [6.3], "cycle_id": null}

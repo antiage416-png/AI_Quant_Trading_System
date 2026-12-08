@@ -54,7 +54,44 @@ SHAP = [
     ["ret_20", 0.0041, "20일 수익률", 0.123, "20일 수익률 +12.30%(1개월 상승 추세) → 예측을 높임"],
     ["rsi14", -0.0018, "RSI(14)", 66.4, "RSI(14) 66.4(중립 구간) → 예측을 낮춤"],
     ["volume_ratio", 0.0012, "거래량/20일 평균", 1.92, "거래량/20일 평균 1.92배(거래량 급증) → 예측을 높임"],
+    ["vol_20", -0.0007, "20일 변동성", 0.031, "20일 변동성 3.10%(높음) → 예측을 낮춤"],
+    ["ma_gap_60", 0.0005, "60일선 괴리", 0.084, "60일선 괴리 +8.40%(60일선 위) → 예측을 높임"],
 ]
+
+
+_AT = "2026-11-{}T00:30:00+00:00"
+# (계기, 상태, 원금, 평가액, 최대 이탈, 전, 목표, 후, 주문안, 만든 시각, 승인, 끝, 갱신)
+REBALANCES = [
+    ("time", "done", 5_000_000, 5_000_000, 31.0,
+     {"005930.KS": 0, "035420.KS": 0, "CASH": 100}, {"005930.KS": 60, "035420.KS": 35, "CASH": 5},
+     {"005930.KS": 58.4, "035420.KS": 33.6, "CASH": 8},
+     [{"symbol": "005930.KS", "side": "buy", "qty": 40}, {"symbol": "035420.KS", "side": "buy", "qty": 8}],
+     _AT.format(24), _AT.format(24), _AT.format(25), _AT.format(25)),
+    ("drift", "proposed", 5_000_000, 5_120_000, 6.3,
+     {"005930.KS": 64.3, "035420.KS": 28.9, "CASH": 6.8}, {"005930.KS": 58, "035420.KS": 37, "CASH": 5}, None,
+     [{"symbol": "005930.KS", "side": "sell", "qty": 4}, {"symbol": "035420.KS", "side": "buy", "qty": 2}],
+     _AT.format(30), None, None, _AT.format(30)),
+]  # fmt: skip
+
+
+def candles(symbol: str) -> dict:
+    """가짜 일봉 130개(마지막 = 12-04). 마지막에서 셋째 봉에 갭 상승, 마지막 봉은 도지·거래량 급증."""
+    end = datetime(2026, 12, 4, 9, tzinfo=KST)
+    dates, d = [], end
+    while len(dates) < 130:
+        if d.weekday() < 5:
+            dates.insert(0, d)
+        d -= timedelta(days=1)
+    base, bars = PRICES.get(symbol, 50_000), []
+    for i, d in enumerate(dates):
+        c = base * (1 + 0.04 * ((i % 20) / 20 if i % 40 < 20 else 1 - (i % 20) / 20))
+        bars.append({"time": int(d.timestamp()), "open": c * 0.997, "high": c * 1.006, "low": c * 0.994, "close": c, "volume": 100_000})  # fmt: skip
+    prev = bars[-4]["high"]
+    for k, (o, h, lo, c) in enumerate([(1.03, 1.045, 1.028, 1.04), (1.04, 1.05, 1.035, 1.045), (1.045, 1.06, 1.03, 1.0455)]):  # fmt: skip
+        bars[-3 + k] |= {"open": prev * o, "high": prev * h, "low": prev * lo, "close": prev * c}
+    bars[-1]["volume"] = 400_000
+    bars = [{k: round(v) for k, v in b.items()} for b in bars]
+    return {"symbol": symbol, "candles": bars, "source": "fixture"}
 
 
 def days() -> list[str]:
@@ -238,6 +275,12 @@ def build(path: Path, seed: int = 7) -> dict:
         facts["equity"].append(equity)
         facts["price"].append(dict(price))
         facts["daily_pnl"].append(pnl)
+    for row in REBALANCES:
+        conn.execute(
+            "INSERT INTO rebalance_runs (user_id, environment, trigger, status, method, capital, nav, max_drift_pct, before,"
+            " target, after, plan, created_at, approved_at, finished_at, updated_at) VALUES (?,'mock',?,?,'erc',?,?,?,?,?,?,?,?,?,?,?)",
+            (USER, *row[:5], *(json.dumps(x) if x is not None else None for x in row[5:9]), *row[9:]),
+        )
     conn.commit()
     store.close()
     return facts | {"cash": cash, "held": held}

@@ -86,15 +86,22 @@ def uncited_number_sentences(answer: str, question: str = "") -> list[str]:
 class FinanceChecker:
     """금융 상담 답변 검사. 문서가 없으면 새 숫자와 인용을 모두 막는다."""
 
+    @staticmethod
+    def wrong_citations(answer: str, evidence: Evidence) -> str:
+        n = len(evidence.chunks)
+        allowed = set(range(1, n + 1)) if evidence.citable is None else evidence.citable
+        wrong = [c for c in cited_numbers(answer) if c not in allowed]
+        return f"참고 문서에 없는 인용 번호 {wrong} (쓸 수 있는 번호: {sorted(allowed)})" if wrong else ""
+
     def check(self, answer: str, evidence: Evidence) -> CheckResult:
         bad: list[str] = []
         hit = find_solicitation(answer)
         if hit:
             bad.append(f"종목 매수·매도 권유로 읽히는 문구: {hit!r}")
         n, cites = len(evidence.chunks), cited_numbers(answer)
-        wrong = [c for c in cites if not 1 <= c <= n]
+        wrong = self.wrong_citations(answer, evidence)
         if wrong:
-            bad.append(f"참고 문서에 없는 인용 번호 {wrong} (문서는 {n}개)")
+            bad.append(wrong)
         missing = uncited_number_sentences(answer, evidence.question)
         if missing and n:
             bad.append("인용 번호 없이 숫자를 쓴 문장: " + " / ".join(s[:60] for s in missing[:3]))

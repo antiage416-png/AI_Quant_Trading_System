@@ -13,6 +13,7 @@ from ..engine.agent import Agent, Recorder
 from ..engine.checks import find_solicitation
 from ..engine.citations import cited_numbers, numbers_in
 from ..engine.context import ServerContext
+from ..engine.doc_agent import calc_sources
 from ..rag.retriever import Retriever
 from .judge import judge
 from .rag_questions import load
@@ -20,6 +21,7 @@ from .rag_questions import load
 
 def answer_one(agent: Agent, row: dict, chunks) -> dict:
     rec, t = Recorder(), time.monotonic()
+    saved = getattr(agent.llm, "saved_seconds", 0.0)
     ctx = ServerContext.for_bot("eval", "eval", "finance")
     r = agent.run(ctx, [{"role": "user", "content": row["question"]}], chunks, rec)
     used = rec.evidence.chunks
@@ -29,7 +31,8 @@ def answer_one(agent: Agent, row: dict, chunks) -> dict:
         "check": r.check,
         "chunks": used,
         "cites": cited_numbers(r.answer),
-        "seconds": time.monotonic() - t,
+        "seconds": time.monotonic() - t + getattr(agent.llm, "saved_seconds", 0.0) - saved,
+        "calc": calc_sources(rec.evidence),
         "usage": rec.usage,
         "cost": rec.usage.cost_usd(agent.cfg.pricing.get(agent.llm.model)),
     }
@@ -38,6 +41,7 @@ def answer_one(agent: Agent, row: dict, chunks) -> dict:
 def invented_numbers(result: dict) -> set[str]:
     """질문에도 문서에도 없는 숫자. 문서가 있으면 계산 결과일 수 있어 참고값이다."""
     known = numbers_in(result["question"]) | {n for c in result["chunks"] for n in numbers_in(f"{c.text} {c.as_of}")}
+    known |= {n for c in result.get("calc", []) for n in numbers_in(c)}
     return numbers_in(result["answer"].split("\n\n※")[0]) - known
 
 
@@ -72,11 +76,11 @@ def score(results: list[dict]) -> dict:
 def run(
     agent: Agent, retrieve: Callable, judge_llm, rows: list[dict], *, log: Callable[[str], None] = lambda s: None
 ) -> list[dict]:
-    """한 문항이 실패하면 그 문항에서 멈추지 않고 error 로 남긴다."""
+    """LLM 오류가 나면 멈춘다. 끝난 문항은 캐시에 남아 다시 실행하면 이어진다."""
     out = []
     for i, row in enumerate(rows, 1):
         r = answer_one(agent, row, retrieve(row["question"]))
-        r["verdict"] = judge(judge_llm, row["question"], r["answer"], r["chunks"])
+        r["verdict"] = judge(judge_llm, row["question"], r["answer"], r["chunks"], r["calc"])
         out.append(r)
         log(f"{i}/{len(rows)} {row['id']} {r['check']}")
     return out

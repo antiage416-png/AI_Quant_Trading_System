@@ -125,6 +125,8 @@ def cmd_eval(args: argparse.Namespace) -> int:
         from .eval.retrieval import main as run
     elif args.target == "advisor":
         from .eval.advisor import main as run
+    elif args.target == "paths":
+        from .eval.paths import main as run
     else:
         from .eval.answer import main as run
     return run(args)
@@ -168,6 +170,8 @@ def main(argv: list[str] | None = None) -> int:
     e.add_argument("--embedder", choices=["bge-m3", "e5"])
     e.add_argument("--misses", action="store_true", help="못 찾은 질문을 보여 준다")
     e = ev.add_parser("answer", help="답변 평가(실제 LLM 호출, 비용 발생)")
+    e.add_argument("--limit", type=int, help="앞에서부터 이만큼만")
+    e = ev.add_parser("paths", help="금융 상담 경로 비교(실제 LLM 호출, 비용 발생)")
     e.add_argument("--limit", type=int, help="앞에서부터 이만큼만")
     e = ev.add_parser("advisor", help="투자 비서 평가(Mock DB, 실제 LLM 호출, 비용 발생)")
     e.add_argument("--limit", type=int, help="앞에서부터 이만큼만")

@@ -68,7 +68,7 @@ def unsupported_numbers(answer: str, sources: list[str]) -> list[str]:
     return [raw for raw, v, tol in answer_numbers(answer) if not any(abs(v - abs(k)) <= tol for k in known)]
 
 
-def _results(evidence: Evidence) -> list[dict]:
+def tool_data(evidence: Evidence) -> list[dict]:
     out = []
     for r in evidence.tool_results:
         try:
@@ -93,7 +93,7 @@ def _table(rows: list[dict]) -> str:
 def raw_answer(evidence: Evidence) -> str:
     """숫자를 확인하지 못했을 때: 모델의 글 대신 도구 결과를 그대로 보여 준다."""
     parts = ["답변에서 확인되지 않은 내용이 있어, 조회한 결과를 그대로 보여 드립니다."]
-    for r in _results(evidence):
+    for r in tool_data(evidence):
         parts.append(f"**{r['tool']}** — {r.get('summary', '')}")
         data = r.get("data")
         lists = [data] if isinstance(data, list) else [v for v in (data or {}).values() if isinstance(v, list)]
@@ -118,7 +118,7 @@ class AdvisorChecker:
             bad.append(f"도구 결과에 없는 숫자: {', '.join(wrong[:5])} (도구 결과에 있는 숫자만 쓰거나 숫자를 뺄 것)")
         ids = [
             r["data"]["cycle_id"]
-            for r in _results(evidence)
+            for r in tool_data(evidence)
             if r["tool"] == "explain_signal" and isinstance(r.get("data"), dict) and r["data"].get("cycle_id")
         ]
         if ids and not any(i in answer for i in ids):

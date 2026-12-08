@@ -24,6 +24,7 @@ class Evidence:
     question: str = ""
     tool_results: list[dict] = field(default_factory=list)  # {"tool", "content"}
     chunks: list = field(default_factory=list)
+    citable: set[int] | None = None  # 인용해도 되는 번호(None = 모두). 원문을 본 문서만 인용하게 한다
 
 
 @dataclass

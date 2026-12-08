@@ -29,9 +29,12 @@ class Reply:
 
 
 class ChatService:
-    def __init__(self, agent: Agent, store: ChatStore, retriever: Retriever | None = None):
-        """retriever(질문, 히스토리, user_id): 있으면 LLM 을 부르기 전에 문서를 한 번 찾는다(고정 RAG)."""
-        self.agent, self.store, self.retriever = agent, store, retriever
+    def __init__(self, agent: Agent, store: ChatStore, retriever: Retriever | None = None, router=None):
+        """retriever(질문, 히스토리, user_id): 있으면 LLM 을 부르기 전에 문서를 한 번 찾는다(고정 RAG).
+
+        router(질문): 질문마다 (경로 이름, Agent, retriever) 를 고른다. 없으면 항상 agent·retriever 를 쓴다.
+        """
+        self.agent, self.store, self.retriever, self.router = agent, store, retriever, router
 
     def ask(self, user_id: str, bot: str, question: str, session_id: str | None = None, chunks=None) -> Reply:
         for ev in self.stream(user_id, bot, question, session_id, chunks):
@@ -54,20 +57,21 @@ class ChatService:
         else:
             session_id = self.store.create_conversation(user_id, bot, question.strip() or "새 대화")
             ctx = ServerContext.for_bot(user_id, session_id, bot)
-        cfg = self.agent.cfg
+        path, agent, retriever = self.router(question) if self.router else ("", self.agent, self.retriever)
+        cfg = agent.cfg
         history = self.store.history(user_id, session_id, cfg.budget.history_turns)
         turn_id = self.store.add_user_message(user_id, session_id, question)
         rec = Recorder(cfg.preview_chars)
+        if path:
+            rec.step("route", time.monotonic(), path=path)
         result, failure = None, "중단됨"
         try:
-            if self.retriever and chunks is None:
+            if retriever and chunks is None:
                 t = time.monotonic()
-                chunks = self.retriever(
-                    last_user_question([{"role": "user", "content": question}])[0], history, user_id
-                )
+                chunks = retriever(last_user_question([{"role": "user", "content": question}])[0], history, user_id)
                 rec.step("search", t, found=[f"{c.title} > {c.section}" for c in chunks])
             messages = [*history, {"role": "user", "content": question}]
-            for ev in self.agent.stream(ctx, messages, chunks, rec):
+            for ev in agent.stream(ctx, messages, chunks, rec):
                 if ev["type"] == "final":
                     result = ev["result"]
                 else:
@@ -78,7 +82,7 @@ class ChatService:
             failure = f"내부 오류: {type(e).__name__}: {mask(str(e))}"
             raise
         finally:  # 예상 못 한 오류나 화면이 중간에 닫힌 경우도 error 로 남긴다
-            model = self.agent.llm.model
+            model = agent.llm.model
             cost = rec.usage.cost_usd(cfg.pricing.get(model))
             status, answer = ("ok", result.answer) if result else ("error", failure)
             message_id = self.store.add_assistant_message(
@@ -93,7 +97,7 @@ class ChatService:
                 citations=rec.citations,
                 tool_calls=rec.tool_calls,
                 steps=rec.steps,
-                prompt_version=prompts.version(self.agent.system_prompt(bot)),
+                prompt_version=prompts.version(agent.system_prompt(bot)),
             )
         yield {
             "type": "reply",

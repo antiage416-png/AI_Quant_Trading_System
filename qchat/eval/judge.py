@@ -42,7 +42,9 @@ def cited_sentences(answer: str) -> list[str]:
     return [s for s in sentences(answer) if _CITE.search(s)]
 
 
-def judge(llm: LLMClient, question: str, answer: str, chunks: list[Chunk]) -> dict | None:
+def judge(
+    llm: LLMClient, question: str, answer: str, chunks: list[Chunk], calc: list[str] | None = None
+) -> dict | None:
     """판정을 받지 못하면 None(점수에서 빼고 따로 센다)."""
     sents = cited_sentences(answer)
     docs = [f"[{i}] {c.title} > {c.section}\n{c.text}" for i, c in enumerate(chunks, 1)]
@@ -51,6 +53,7 @@ def judge(llm: LLMClient, question: str, answer: str, chunks: list[Chunk]) -> di
         [
             f"[질문]\n{question}",
             "[문서]\n" + ("\n\n".join(docs) or "없음"),
+            "[계산 도구 결과]\n" + ("\n".join(calc or []) or "없음"),
             f"[답변]\n{answer}",
             f"[채점할 문장 {len(sents)}개]\n" + ("\n".join(listed) or "없음"),
         ]

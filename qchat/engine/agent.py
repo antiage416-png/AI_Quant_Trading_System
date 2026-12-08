@@ -150,6 +150,19 @@ class Agent:
         result = AgentResult(state["answer"], state["iteration"], state["force"], state["check"], rec)
         yield {"type": "final", "result": result}
 
+    # ── 하위 클래스가 바꾸는 자리 (DocAgent) ────────────────────────────
+    def _stream_text(self, run: RunContext, kind: str) -> bool:
+        """이 호출의 글을 화면에 바로 보낼지."""
+        return True
+
+    def _on_tool_output(self, run: RunContext, output: dict, room: int) -> dict:
+        """모델에 주기 전에 도구 출력을 고친다."""
+        return output
+
+    def _compose(self, run: RunContext, messages: list[dict], question: str, turn: ToolTurn):
+        """출력 검사 전에 최종 답변을 다시 쓸 기회. (메시지, 최종 응답)을 돌려준다."""
+        return messages, turn
+
     # ── 노드 ────────────────────────────────────────────────────────────
     def _prepare(self, state: State, runtime: Runtime[RunContext]) -> dict:
         run, t = runtime.context, time.monotonic()
@@ -175,6 +188,7 @@ class Agent:
         rec, t = run.recorder, time.monotonic()
         write = get_stream_writer()
         gate = SentenceGate(lambda s: write({"type": "delta", "text": s}))
+        show = self._stream_text(run, kind)
         info: dict[str, Any] = {"messages": len(messages), "allow_tools": allow_tools}
         try:
             turn = self.llm.chat_with_tools(
@@ -184,7 +198,7 @@ class Agent:
                 self.registry.definitions(run.server.bot),
                 dict(self.cfg.options),
                 allow_tools=allow_tools,
-                on_text=gate.feed,
+                on_text=gate.feed if show else None,
             )
         except LLMError as e:
             rec.step(kind, t, error=f"{e.kind}: {e}", **info)
@@ -238,7 +252,10 @@ class Agent:
                 call.error = "응답이 길이 한도에서 잘려 도구를 실행하지 않았습니다"
             write({"type": "tool", "name": call.name})
             t = time.monotonic()
-            result = fit_result(execute(self.registry, run.server, call), max(left, 0))
+            output = execute(self.registry, run.server, call)
+            if "error" not in output:
+                output = self._on_tool_output(run, output, max(left, 0))
+            result = fit_result(output, max(left, 0))
             left -= estimate_tokens(result.content)
             rec.evidence.tool_results.append({"tool": call.name, "content": result.content})
             record = {
@@ -260,8 +277,9 @@ class Agent:
         return {"messages": [{"role": "user", "content": blocks}], "tool_tokens_left": left, "force": force}
 
     def _finalize(self, state: State, runtime: Runtime[RunContext]) -> dict:
-        run, turn = runtime.context, state["turn"]
+        run = runtime.context
         rec, write = run.recorder, get_stream_writer()
+        messages, turn = self._compose(run, state["messages"], state["question"], state["turn"])
 
         def check(text: str) -> CheckResult:
             t = time.monotonic()
@@ -278,7 +296,7 @@ class Agent:
                 {"role": "user", "content": prompts.regenerate(first.violations, state["question"])},
             ]
             try:
-                turn = self._call(run, state["messages"] + retry, allow_tools=False, kind="regenerate")
+                turn = self._call(run, messages + retry, allow_tools=False, kind="regenerate")
                 second = check(turn.text) if turn.text else first
                 passed, safe = second.ok, second.safe_answer
             except LLMError:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import time
 from pathlib import Path
 
 from ..llm.base import ChatViaTools, LLMClient, ToolCall, ToolTurn, Usage
@@ -24,6 +25,7 @@ class CachedLLM(ChatViaTools):
         self._llm, self.dir, self.model = llm, Path(cache_dir), llm.model
         self.dir.mkdir(parents=True, exist_ok=True)
         self.hits = self.misses = 0
+        self.saved_seconds = 0.0  # 캐시 덕에 건너뛴 시간. 지연을 잴 때 더해야 한다
 
     def embed(self, model, input_text):
         return self._llm.embed(model, input_text)
@@ -35,6 +37,7 @@ class CachedLLM(ChatViaTools):
         if path.exists():
             d = json.loads(path.read_text(encoding="utf-8"))
             self.hits += 1
+            self.saved_seconds += d.get("seconds", 0.0)
             turn = ToolTurn(
                 d["text"],
                 [ToolCall(**c) for c in d["tool_calls"]],
@@ -43,9 +46,11 @@ class CachedLLM(ChatViaTools):
                 d["content"],
             )
         else:
+            t = time.monotonic()
             turn = self._llm.chat_with_tools(model, system, messages, tools, options, allow_tools=allow_tools)
             self.misses += 1
-            d = dataclasses.asdict(dataclasses.replace(turn, content=None)) | {"content": _plain(turn.content)}
+            d = dataclasses.asdict(dataclasses.replace(turn, content=None))
+            d |= {"content": _plain(turn.content), "seconds": time.monotonic() - t}
             path.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
         if on_text and turn.text:
             on_text(turn.text)

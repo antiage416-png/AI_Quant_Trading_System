@@ -7,9 +7,13 @@ from collections.abc import Callable
 import qts.config as qts_config
 
 from .config import ChatConfig
+from .engine import prompts
 from .engine.agent import Agent
 from .engine.citations import FinanceChecker, volatile_note
+from .engine.context import Chunk
+from .engine.doc_agent import DocAgent, FinanceAgentChecker
 from .engine.numbers import AdvisorChecker
+from .engine.route import choose_path
 from .engine.service import ChatService
 from .engine.tools import ToolRegistry
 from .llm.base import LLMClient
@@ -17,6 +21,7 @@ from .rag.retriever import Retriever
 from .store import ChatStore
 from .tools.advisor import build_registry as advisor_registry
 from .tools.advisor.data import TradingData
+from .tools.finance import build_registry as finance_registry
 
 BOT_LABELS = {"advisor": "투자 비서", "finance": "금융 상담"}
 ENABLED_BOTS = ["advisor", "finance"]
@@ -27,8 +32,36 @@ def finance_agent(llm: LLMClient, cfg: ChatConfig) -> Agent:
     return Agent(llm, ToolRegistry(), cfg, FinanceChecker(), finisher=volatile_note)
 
 
+def finance_doc_agent(llm: LLMClient, cfg: ChatConfig, searcher) -> DocAgent:
+    """에이전트 경로: 모델이 도구로 문서를 찾고 계산한다."""
+
+    def get_chunks(ids: list[str], user_id: str) -> dict:
+        rows = searcher.store.get_chunks(ids, user_id)
+        return {
+            i: Chunk(i, r["title"], r["body"], r["section_path"], r["as_of"], bool(r["volatile"]), r["n_tokens"])
+            for i, r in rows.items()
+        }
+
+    return DocAgent(
+        llm,
+        finance_registry(lambda: searcher),
+        cfg,
+        FinanceAgentChecker(),
+        system=f"{prompts.system('finance')}\n\n{prompts.system('finance_agent')}",
+        finisher=volatile_note,
+        get_chunks=get_chunks,
+    )
+
+
 def finance_service(llm: LLMClient, cfg: ChatConfig, store: ChatStore, searcher) -> ChatService:
-    return ChatService(finance_agent(llm, cfg), store, Retriever(searcher))
+    """config/chat.json 의 finance.mode: fixed | agent | auto."""
+    fixed = ("fixed", finance_agent(llm, cfg), Retriever(searcher))
+    if cfg.finance_mode == "fixed":
+        return ChatService(fixed[1], store, fixed[2])
+    agent = ("agent", finance_doc_agent(llm, cfg, searcher), None)
+    if cfg.finance_mode == "agent":
+        return ChatService(agent[1], store)
+    return ChatService(fixed[1], store, router=lambda q: agent if choose_path(q) == "agent" else fixed)
 
 
 def trading_data(cfg: ChatConfig) -> TradingData:

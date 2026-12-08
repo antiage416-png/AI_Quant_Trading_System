@@ -9,6 +9,8 @@ from pathlib import Path
 
 import qts.config as qts_config
 
+FINANCE_MODES = ("fixed", "agent", "auto")
+
 
 @dataclass(frozen=True)
 class Budget:
@@ -35,6 +37,7 @@ class ChatConfig:
     pricing: dict = field(default_factory=dict)
     data_dir: Path = qts_config.BASE_DIR / "data"
     user_id: str = "local"
+    finance_mode: str = "fixed"  # fixed | agent | auto
 
     @property
     def chat_db_path(self) -> Path:
@@ -52,6 +55,9 @@ def load_config(path: Path | None = None) -> ChatConfig:
     ):
         if os.getenv(env):
             section[key] = os.environ[env].strip()
+    mode = json.loads((qts_config.CONFIG_DIR / "chat.json").read_text(encoding="utf-8"))["finance"]["mode"]
+    if mode not in FINANCE_MODES:
+        raise ValueError(f"config/chat.json finance.mode 는 {' | '.join(FINANCE_MODES)} 중 하나여야 합니다: {mode!r}")
     return ChatConfig(
         provider=(os.getenv("QCHAT_PROVIDER") or raw["provider"]).strip(),
         anthropic=anthropic,
@@ -63,4 +69,5 @@ def load_config(path: Path | None = None) -> ChatConfig:
         pricing=raw["pricing_usd_per_mtok"],
         data_dir=settings.data_dir,
         user_id=settings.user_id,
+        finance_mode=mode,
     )

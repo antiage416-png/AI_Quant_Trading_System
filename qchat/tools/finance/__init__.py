@@ -1,0 +1,12 @@
+"""금융 상담 도구 세트 (PRD §5.4)."""
+
+from ...engine.tools import ToolRegistry
+from ..docs import search_docs_tool
+from .tools import CALC, glossary_tool
+
+
+def build_registry(get_searcher) -> ToolRegistry:
+    r = ToolRegistry()
+    for tool in (search_docs_tool(get_searcher, {"finance"}), glossary_tool(get_searcher), CALC):
+        r.register(tool)
+    return r

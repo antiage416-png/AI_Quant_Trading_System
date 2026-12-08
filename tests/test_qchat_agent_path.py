@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+from pathlib import Path
 
 import pytest
 from rag_fakes import make_searcher
@@ -24,6 +25,7 @@ from qchat.store import ChatStore
 from qchat.tools.finance import build_registry
 from qchat.tools.finance.tools import compound
 
+NO_DB = Path("없는파일.db")
 CTX = ServerContext.for_bot("u", "s", "finance")
 
 
@@ -42,7 +44,7 @@ def ask(searcher, script, question="ETF가 뭐야?", cfg=None):
 
 
 def call(searcher, name, args, ctx=CTX):
-    return execute(build_registry(lambda: searcher), ctx, ToolCall("t", name, args))
+    return execute(build_registry(lambda: searcher, NO_DB), ctx, ToolCall("t", name, args))
 
 
 # ── 도구 ────────────────────────────────────────────────────────────────
@@ -67,8 +69,14 @@ def test_bad_arguments_are_refused(searcher, name, args):
 
 
 def test_schema_has_no_identity_and_user_comes_from_server(searcher, monkeypatch):
-    reg, owners = build_registry(lambda: searcher), []
-    assert {d["name"] for d in reg.definitions("finance")} == {"search_docs", "glossary_lookup", "calc_compound"}
+    reg, owners = build_registry(lambda: searcher, NO_DB), []
+    assert {d["name"] for d in reg.definitions("finance")} == {
+        "search_docs",
+        "glossary_lookup",
+        "calc_compound",
+        "search_bank_products",
+        "search_funds",
+    }
     assert reg.definitions("advisor") == []
     text = json.dumps(reg.definitions("finance"))
     assert not any(f'"{k}"' in text for k in ("user_id", "session_id", "domain", "bot"))

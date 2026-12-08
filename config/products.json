@@ -1,0 +1,7 @@
+{
+  "_note": "금융감독원 금융상품통합비교공시 오픈API 이용약관 제9조 3항은 정보를 복제·저장·전송하지 못하게 한다. 저장해도 되는지 확인한 뒤에만 storage_confirmed 를 true 로 바꾼다.",
+  "storage_confirmed": false,
+  "base_url": "https://finlife.fss.or.kr/finlifeapi",
+  "groups": {"020000": "은행", "030300": "저축은행"},
+  "timeout_sec": 20
+}

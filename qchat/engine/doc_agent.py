@@ -23,7 +23,8 @@ from .citations import (
 from .context import Chunk, render_chunk
 from .numbers import tool_data, unsupported_numbers
 
-CALC_TOOL = "calc_compound"
+PRODUCT_TOOLS = ("search_bank_products", "search_funds")
+DATA_TOOLS = ("calc_compound", *PRODUCT_TOOLS)  # 문서가 아니라 값을 주는 도구
 _ROW_OVERHEAD = 60  # 제목·번호·기준일 등 본문이 아닌 부분의 토큰 어림값
 _MIN_PREVIEW = 60
 
@@ -90,12 +91,28 @@ class DocAgent(Agent):
         return messages, final
 
 
+def product_note(evidence: Evidence) -> str:
+    """상품 자료를 조회했으면 기준일과 출처를 코드로 덧붙인다(모델이 빠뜨리지 않게)."""
+    seen = {
+        f"{r['asof']} 기준, 출처: {r['source']['origin']}"
+        for r in tool_data(evidence)
+        if r["tool"] in PRODUCT_TOOLS and r.get("asof") and r["source"].get("origin")
+    }
+    if not seen:
+        return ""
+    return (
+        "\n\n※ 기준일 "
+        + " / ".join(sorted(seen))
+        + ". 금리·수익률은 바뀌었을 수 있으니 가입 전에 금융회사에서 확인하세요."
+    )
+
+
 def calc_sources(evidence: Evidence) -> list[str]:
-    return [json.dumps(r, ensure_ascii=False) for r in tool_data(evidence) if r["tool"] == CALC_TOOL]
+    return [json.dumps(r, ensure_ascii=False) for r in tool_data(evidence) if r["tool"] in DATA_TOOLS]
 
 
 class FinanceAgentChecker(FinanceChecker):
-    """에이전트 경로 검사: 계산 도구의 숫자는 인용이 없어도 되지만 도구 결과와 같아야 한다."""
+    """에이전트 경로 검사: 계산·상품 도구의 숫자는 인용이 없어도 되지만 도구 결과와 같아야 한다."""
 
     def check(self, answer: str, evidence: Evidence) -> CheckResult:
         calc = calc_sources(evidence)
@@ -121,7 +138,7 @@ class FinanceAgentChecker(FinanceChecker):
         for s in sentences(answer):
             nums = unsupported_numbers(_CITE.sub(" ", s), own if s in uncited else own + docs)
             if nums:
-                bad.append(f"계산 도구 결과에 없는 숫자 {', '.join(nums[:3])}: {s[:60]}")
+                bad.append(f"도구 결과에 없는 숫자 {', '.join(nums[:3])}: {s[:60]}")
         if not bad:
             return CheckResult(True)
         return CheckResult(False, bad) if hit else CheckResult(False, bad, SAFE_UNGROUNDED)

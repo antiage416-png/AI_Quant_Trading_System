@@ -21,6 +21,7 @@ dependencies = [
     "kiwipiepy>=0.20",
     "rank-bm25>=0.2.2",
     "streamlit>=1.40",
+    "pypdf>=5.0",
 ]
 
 [project.optional-dependencies]
@@ -34,7 +35,7 @@ qchat = "qchat.cli:main"
 include = ["qts*", "qchat*"]
 
 [tool.setuptools.package-data]
-qchat = ["prompts/*.md", "eval/*.jsonl"]
+qchat = ["prompts/*.md", "eval/*.jsonl", "eval/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -29,7 +29,7 @@
 | 키 | 뜻 |
 |---|---|
 | `symbol`, `name`, `price` | 종목, 신호 가격(기준일 종가) |
-| `rule` | `entry`·`exit`(spec 모드 산식 값, 그 외 null), `state`(상태 신호 0/1), `score`(규칙 점수), `action`(화면 문구), `expr_values`(근거 데이터 출처·봉 수 등) |
+| `rule` | `entry`·`exit`(spec 모드 산식 값, 그 외 null), `state`(상태 신호 0/1), `score`(규칙 점수), `action`(화면 문구), `expr_values`(근거 데이터 출처·봉 수 등. spec 모드는 `entry_expr`·`exit_expr` 산식, `params`, `variables` 산식에 나온 변수의 그 시점 값을 더한다 — 챗봇 explain_signal 이 읽는다) |
 | `ml` | 스펙이 ML 을 켰을 때 `{score(0~1 단면 백분위), rank, of, pred, model_id, trained_until, shap_top, shap_base, shap_method}`, 아니면 null. `shap_top` = 기여가 큰 순서로 최대 5개 `[피처, 기여값, 한글 라벨, 값, 해석 문장]`(예: `["ret_20", -0.0011, "20일 수익률", 0.123, "20일 수익률 +12.30%(1개월 상승 추세) → 예측을 낮춤"]`). 기여값은 `pred` 와 같은 단위이고 **모든** 피처 기여의 합 + `shap_base` = `pred`. `shap_method` = `treeshap`(LightGBM) / `linear`(Ridge 계수 × 표준화 값). v1 로그에는 없을 수 있다 |
 | `decision` | `BUY` / `SELL` / `HOLD` / `NONE` / `ERROR` — 규칙(+ML)의 판단. 위험 게이트에서 생략돼도 판단은 그대로 두고 `qty`=0, 사유는 `reasons` 끝에 `생략(코드): 문구` |
 | `qty` | 실제로 낸 수량(주문을 안 냈으면 0) |

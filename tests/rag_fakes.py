@@ -72,6 +72,7 @@ def make_searcher(tmp_path: Path, docs: dict | None = None, embedder=None, min_s
         "embedders": {"fake": {"model": "fake/hash", "dim": 256, "min_score": min_score}},
         "chunk": {"min_tokens": 5, "max_tokens": 60, "overlap_tokens": 5},
         "search": {"k": 6, "k_vec": 20, "k_bm25": 20, "rrf_k": 60, "duplicate_jaccard": 0.85},
+        "upload": {"max_mb": 1, "max_pages": 3, "max_chars": 20000, "max_documents": 3},
     }
     cfg = RagConfig(raw, tmp_path / "data")
     store = RagStore(cfg.data_dir, embedder or FakeEmbedder())

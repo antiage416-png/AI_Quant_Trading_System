@@ -43,6 +43,38 @@ def new_chat() -> None:
     ss.session_id = ss.focus = None
 
 
+def my_documents() -> None:
+    """나만 검색할 수 있는 문서. 올린 글은 이 컴퓨터에만 저장되지만, 답변을 만들 때 인용한 부분은 LLM 에 전달된다."""
+    from qchat.rag.store import RagError
+    from qchat.rag.upload import UploadError, add_document
+
+    st.caption("올린 문서는 나만 검색합니다. 답변에 쓰인 부분은 LLM 제공자에게 전달됩니다.")
+    with st.form("upload", clear_on_submit=True):
+        files = st.file_uploader("md · txt · pdf", type=["md", "txt", "pdf"], accept_multiple_files=True)
+        sent = st.form_submit_button("올리기")
+    if sent:
+        for f in files:
+            try:
+                with st.spinner(f"{f.name} 을 읽고 있습니다…"):
+                    r = add_document(
+                        searcher().store, searcher().cfg, user, f.name, f.getvalue(), count=ss.get("_count")
+                    )
+                st.success(f"{f.name}: 조각 {r['chunks']}개")
+            except (UploadError, RagError) as e:
+                st.error(str(e))
+    if not st.toggle("목록 보기", key="show_docs"):  # 목록을 볼 때만 검색 저장소를 연다
+        return
+    rag = searcher().store
+
+    def remove(document_id: str) -> None:
+        rag.delete_document(document_id, owner=user)
+
+    for d in rag.documents(user):
+        a, b = st.columns([4, 1])
+        a.write(d["title"])
+        b.button("삭제", key=f"del-{d['document_id']}", on_click=remove, args=(d["document_id"],), type="tertiary")
+
+
 # ── 왼쪽: 봇·대화 목록 ──────────────────────────────────────────────────
 with st.sidebar:
     st.title("qchat")
@@ -52,6 +84,10 @@ with st.sidebar:
     for c in store.list_conversations(user, bot):
         if st.button(c["title"], key=f"conv-{c['id']}", use_container_width=True, type="tertiary"):
             ss.session_id, ss.focus = c["id"], None
+
+    if bot == "finance":
+        with st.expander("내 문서", icon=":material/upload_file:"):
+            my_documents()
 
 messages = []
 if ss.session_id:

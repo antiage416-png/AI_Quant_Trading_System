@@ -11,7 +11,7 @@ from .engine import prompts
 from .engine.agent import Agent
 from .engine.citations import FinanceChecker, volatile_note
 from .engine.context import Chunk
-from .engine.doc_agent import DocAgent, FinanceAgentChecker
+from .engine.doc_agent import DocAgent, FinanceAgentChecker, product_note
 from .engine.numbers import AdvisorChecker
 from .engine.route import choose_path
 from .engine.service import ChatService
@@ -44,11 +44,11 @@ def finance_doc_agent(llm: LLMClient, cfg: ChatConfig, searcher) -> DocAgent:
 
     return DocAgent(
         llm,
-        finance_registry(lambda: searcher),
+        finance_registry(lambda: searcher, cfg.data_dir / "products.db"),
         cfg,
         FinanceAgentChecker(),
         system=f"{prompts.system('finance')}\n\n{prompts.system('finance_agent')}",
-        finisher=volatile_note,
+        finisher=lambda a, ev: volatile_note(a, ev) + product_note(ev),
         get_chunks=get_chunks,
     )
 

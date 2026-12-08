@@ -8,5 +8,6 @@
   },
   "tokenizer": "BAAI/bge-m3",
   "chunk": {"min_tokens": 300, "max_tokens": 500, "overlap_tokens": 50},
-  "search": {"k": 6, "k_vec": 20, "k_bm25": 20, "rrf_k": 60, "duplicate_jaccard": 0.85}
+  "search": {"k": 6, "k_vec": 20, "k_bm25": 20, "rrf_k": 60, "duplicate_jaccard": 0.85},
+  "upload": {"max_mb": 10, "max_pages": 200, "max_chars": 200000, "max_documents": 50}
 }

@@ -125,6 +125,32 @@ class RagStore:
         return {str(p.id) for p in points}
 
     # ── 쓰기 ────────────────────────────────────────────────────────────
+    def _embed(self, todo: list[dict], batch: int = 32, progress=None) -> None:
+        for i in range(0, len(todo), batch):
+            part = todo[i : i + batch]
+            vecs = self.embedder.embed_passages([r["text"] for r in part])
+            self.qdrant.upsert(
+                self.collection,
+                [
+                    qm.PointStruct(
+                        id=r["chunk_id"],
+                        vector=np.asarray(v, dtype=float).tolist(),
+                        payload={k: r[k] for k in ("document_id", "owner", "text_hash")},
+                    )
+                    for r, v in zip(part, vecs, strict=True)
+                ],
+            )
+            if progress:
+                progress(min(i + batch, len(todo)), len(todo))
+
+    def embed_private(self) -> int:
+        """벡터가 없는 사용자 문서 청크를 다시 임베딩한다(색인을 새로 만들었거나 임베딩 모델을 바꾼 뒤)."""
+        rows = [dict(r) for r in self.conn.execute("SELECT * FROM chunks WHERE owner <> ?", (PUBLIC,))]
+        have = self._point_hashes([r["chunk_id"] for r in rows]) if rows else {}
+        todo = [r for r in rows if have.get(r["chunk_id"]) != r["text_hash"]]
+        self._embed(todo)
+        return len(todo)
+
     def upsert_document(self, doc: dict, chunks: list, *, owner: str = PUBLIC, progress=None, batch: int = 32) -> dict:
         """문서 하나를 덮어쓴다. 없어진 청크는 지우고, 글이 그대로인 청크는 다시 임베딩하지 않는다.
 
@@ -158,22 +184,7 @@ class RagStore:
         have = self._point_hashes(list(ids)) if ids else {}
         todo = [r for r in rows if have.get(r["chunk_id"]) != r["text_hash"]]
         todo.sort(key=lambda r: r["n_tokens"])  # 길이가 비슷한 것끼리 묶어야 빠르다
-        for i in range(0, len(todo), batch):
-            part = todo[i : i + batch]
-            vecs = self.embedder.embed_passages([r["text"] for r in part])
-            self.qdrant.upsert(
-                self.collection,
-                [
-                    qm.PointStruct(
-                        id=r["chunk_id"],
-                        vector=np.asarray(v, dtype=float).tolist(),
-                        payload={k: r[k] for k in ("document_id", "owner", "text_hash")},
-                    )
-                    for r, v in zip(part, vecs, strict=True)
-                ],
-            )
-            if progress:
-                progress(min(i + batch, len(todo)), len(todo))
+        self._embed(todo, batch, progress)
         fields = ("source", "title", "as_of", "license", "doc_version")
         with self.conn:
             self.conn.execute("DELETE FROM documents WHERE document_id = ?", (did,))  # 청크도 함께 지워진다

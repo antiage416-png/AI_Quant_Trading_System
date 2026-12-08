@@ -12,6 +12,7 @@ from .engine.context import BOTS
 from .engine.service import ChatService
 from .llm import get_llm_client
 from .llm.fake import FakeLLMClient, text_turn, tool_turn
+from .masking import mask
 from .store import ChatStore, ConversationNotFound
 from .tools.demo import build_registry
 
@@ -125,11 +126,67 @@ def cmd_eval(args: argparse.Namespace) -> int:
         from .eval.retrieval import main as run
     elif args.target == "advisor":
         from .eval.advisor import main as run
+    elif args.target == "products":
+        from .eval.products import main as run
     elif args.target == "paths":
         from .eval.paths import main as run
     else:
         from .eval.answer import main as run
     return run(args)
+
+
+def cmd_collect(args: argparse.Namespace) -> int:
+    from .products.collect import CollectError, api_fetch, collect_products, import_funds, load_products_config
+    from .products.store import ProductStore
+
+    cfg = load_products_config()
+    path = load_config().data_dir / "products.db"
+    try:
+        if args.target == "funds":
+            if not args.file:
+                raise CollectError("--file 로 CSV 를 주세요")
+            store = ProductStore(path)
+            print(f"펀드 {import_funds(store, args.file)}개")
+        else:
+            fetch = api_fetch(cfg)
+            store = ProductStore(path)
+            for name, n in collect_products(store, fetch, cfg["groups"]).items():
+                print(f"{name}: 상품 {n}개")
+        store.close()
+    except (CollectError, OSError) as e:
+        print(f"오류: {mask(str(e))}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_docs(args: argparse.Namespace) -> int:
+    from pathlib import Path
+
+    from .rag.config import load_rag_config
+    from .rag.embed import get_embedder
+    from .rag.store import RagError, RagStore
+    from .rag.upload import UploadError, add_document
+
+    cfg, user = load_rag_config(), load_config().user_id
+    store = RagStore(cfg.data_dir, get_embedder(cfg), cfg.raw["domain"])
+    try:
+        if args.action == "add":
+            f = Path(args.file)
+            r = add_document(store, cfg, user, f.name, f.read_bytes())
+            print(f"{f.name}: 청크 {r['chunks']}개 · {r['document_id']}")
+        elif args.action == "list":
+            for d in store.documents(user):
+                print(f"{d['document_id']}  {d['title']}  청크 {d['n_chunks']}개")
+        elif not store.delete_document(args.document_id, owner=user):
+            raise UploadError("그런 문서가 없습니다")
+        else:
+            print("지웠습니다")
+    except (UploadError, RagError, OSError) as e:
+        print(f"오류: {e}", file=sys.stderr)
+        return 1
+    finally:
+        store.close()
+    return 0
 
 
 def cmd_ui(args: argparse.Namespace) -> int:
@@ -173,9 +230,21 @@ def main(argv: list[str] | None = None) -> int:
     e.add_argument("--limit", type=int, help="앞에서부터 이만큼만")
     e = ev.add_parser("paths", help="금융 상담 경로 비교(실제 LLM 호출, 비용 발생)")
     e.add_argument("--limit", type=int, help="앞에서부터 이만큼만")
+    e = ev.add_parser("products", help="상품 조회 평가(가짜 자료, 실제 LLM 호출, 비용 발생)")
+    e.add_argument("--limit", type=int, help="앞에서부터 이만큼만")
     e = ev.add_parser("advisor", help="투자 비서 평가(Mock DB, 실제 LLM 호출, 비용 발생)")
     e.add_argument("--limit", type=int, help="앞에서부터 이만큼만")
     p.set_defaults(func=cmd_eval)
+    p = sub.add_parser("collect", help="예금·적금(금융감독원 API)이나 펀드(CSV) 자료를 모은다")
+    p.add_argument("target", choices=["bank", "funds"])
+    p.add_argument("--file", help="funds 의 CSV 파일")
+    p.set_defaults(func=cmd_collect)
+    p = sub.add_parser("docs", help="내 문서 올리기·목록·삭제")
+    d = p.add_subparsers(dest="action", required=True)
+    d.add_parser("add", help="문서를 올린다(md·txt·pdf)").add_argument("file")
+    d.add_parser("list", help="내 문서 목록")
+    d.add_parser("delete", help="내 문서를 지운다").add_argument("document_id")
+    p.set_defaults(func=cmd_docs)
     p = sub.add_parser("ui", help="Streamlit 화면을 연다")
     p.set_defaults(func=cmd_ui)
     args = parser.parse_args(argv)

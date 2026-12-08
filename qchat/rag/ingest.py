@@ -56,6 +56,9 @@ def ingest_corpus(
         if old["document_id"] not in keep:
             store.delete_document(old["document_id"])
             log(f"manifest 에 없어 삭제: {old['source']}")
+    n = store.embed_private()  # --rebuild 나 임베딩 교체로 벡터가 사라진 사용자 문서
+    if n:
+        log(f"사용자 문서 청크 {n}개를 다시 임베딩")
     store.rebuild_bm25()
     path = write_backup(store)
     return {"documents": len(docs), "chunks": sum(r["chunks"] for r in results), "backup": path, "results": results}

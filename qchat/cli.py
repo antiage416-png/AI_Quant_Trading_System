@@ -63,6 +63,51 @@ def cmd_ask(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_ingest(args: argparse.Namespace) -> int:
+    from .rag.config import load_rag_config
+    from .rag.embed import get_embedder, token_counter
+    from .rag.ingest import ingest_corpus
+    from .rag.store import RagStore
+
+    cfg = load_rag_config()
+    store = RagStore(cfg.data_dir, get_embedder(cfg, args.embedder), cfg.raw["domain"])
+    try:
+        r = ingest_corpus(
+            store,
+            cfg,
+            token_counter(cfg.raw["tokenizer"]),
+            rebuild=args.rebuild,
+            log=lambda m: print(m, file=sys.stderr, flush=True),
+        )
+    finally:
+        store.close()
+    print(f"문서 {r['documents']}개 · 청크 {r['chunks']}개 · 백업 {r['backup']}")
+    return 0
+
+
+def cmd_search(args: argparse.Namespace) -> int:
+    from .rag.search import open_searcher
+
+    s = open_searcher(embedder=args.embedder)
+    try:
+        hits = s.search(args.query, args.k, mode=args.mode, min_score=args.min_score)
+    finally:
+        s.store.close()
+    for i, h in enumerate(hits, 1):
+        kw = "-" if h.score_bm25 is None else f"{h.score_bm25:.1f}"
+        print(f"[{i}] {h.title} > {h.section_path} ({h.as_of}) vec={h.score_vec:.3f} bm25={kw} rrf={h.rrf:.4f}")
+        print(f"    {h.chunk_id}  {' '.join(h.body.split())[:120]}")
+    if not hits:
+        print("자료 없음")
+    return 0
+
+
+def cmd_eval(args: argparse.Namespace) -> int:
+    if args.target == "retrieval":
+        from .eval.retrieval import main as run
+    return run(args)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="qchat", description="투자 비서·금융 상담 챗봇")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -74,6 +119,23 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--no-stream", action="store_true", help="답변이 끝난 뒤 한 번에 출력")
     p.add_argument("--trace", action="store_true", help="단계별 기록 출력")
     p.set_defaults(func=cmd_ask)
+    p = sub.add_parser("ingest", help="코퍼스를 수집해 색인한다")
+    p.add_argument("--embedder", choices=["bge-m3", "e5"])
+    p.add_argument("--rebuild", action="store_true", help="벡터 색인을 지우고 다시 만든다")
+    p.set_defaults(func=cmd_ingest)
+    p = sub.add_parser("search", help="문서 검색 결과를 본다")
+    p.add_argument("query")
+    p.add_argument("-k", type=int)
+    p.add_argument("--embedder", choices=["bge-m3", "e5"])
+    p.add_argument("--mode", choices=["rrf", "vector", "bm25"], default="rrf")
+    p.add_argument("--min-score", type=float)
+    p.set_defaults(func=cmd_search)
+    p = sub.add_parser("eval", help="평가를 실행한다")
+    ev = p.add_subparsers(dest="target", required=True)
+    e = ev.add_parser("retrieval", help="검색 평가")
+    e.add_argument("--embedder", choices=["bge-m3", "e5"])
+    e.add_argument("--misses", action="store_true", help="못 찾은 질문을 보여 준다")
+    p.set_defaults(func=cmd_eval)
     args = parser.parse_args(argv)
     return args.func(args)
 

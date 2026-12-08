@@ -1,0 +1,212 @@
+{
+ "domain": "finance",
+ "documents": [
+  {
+   "file": "finance_accounting_tax_basics.txt",
+   "source": "domain-rag-lab/data/samples/finance_accounting_tax_basics.txt",
+   "title": "개인·법인·세무·회계 기초 상식",
+   "as_of": "unknown",
+   "license": "unknown",
+   "doc_version": "85b2959 (2026-08-19)",
+   "volatile": true
+  },
+  {
+   "file": "finance_aihub_rag_case.txt",
+   "source": "domain-rag-lab/data/samples/finance_aihub_rag_case.txt",
+   "title": "AI Hub 금융·금융법률 데이터로 RAG 만들기",
+   "as_of": "unknown",
+   "license": "unknown",
+   "doc_version": "85b2959 (2026-08-19)",
+   "volatile": true
+  },
+  {
+   "file": "finance_asset_allocation.txt",
+   "source": "domain-rag-lab/data/samples/finance_asset_allocation.txt",
+   "title": "자산배분 모델",
+   "as_of": "unknown",
+   "license": "unknown",
+   "doc_version": "85b2959 (2026-08-19)",
+   "volatile": true
+  },
+  {
+   "file": "finance_economic_indicators.txt",
+   "source": "domain-rag-lab/data/samples/finance_economic_indicators.txt",
+   "title": "경제지표 분석 (물가, 유가 등)",
+   "as_of": "unknown",
+   "license": "unknown",
+   "doc_version": "85b2959 (2026-08-19)",
+   "volatile": false
+  },
+  {
+   "file": "finance_etf_deep_dive.txt",
+   "source": "domain-rag-lab/data/samples/finance_etf_deep_dive.txt",
+   "title": "ETF 심화 (일반펀드 vs ETF 비교)",
+   "as_of": "unknown",
+   "license": "unknown",
+   "doc_version": "85b2959 (2026-08-19)",
+   "volatile": true
+  },
+  {
+   "file": "finance_financial_products_classification.txt",
+   "source": "domain-rag-lab/data/samples/finance_financial_products_classification.txt",
+   "title": "금융상품 분류",
+   "as_of": "unknown",
+   "license": "unknown",
+   "doc_version": "85b2959 (2026-08-19)",
+   "volatile": true
+  },
+  {
+   "file": "finance_financial_statements_1.txt",
+   "source": "domain-rag-lab/data/samples/finance_financial_statements_1.txt",
+   "title": "재무제표 분석 I (손익계산서 & 대차대조표)",
+   "as_of": "unknown",
+   "license": "unknown",
+   "doc_version": "85b2959 (2026-08-19)",
+   "volatile": false
+  },
+  {
+   "file": "finance_financial_statements_2.txt",
+   "source": "domain-rag-lab/data/samples/finance_financial_statements_2.txt",
+   "title": "재무제표 분석 II (현금흐름표 & 기업가치)",
+   "as_of": "unknown",
+   "license": "unknown",
+   "doc_version": "85b2959 (2026-08-19)",
+   "volatile": false
+  },
+  {
+   "file": "finance_foreign_investor_flows.txt",
+   "source": "domain-rag-lab/data/samples/finance_foreign_investor_flows.txt",
+   "title": "우리나라 주식 시장의 외국인 매수·매도 및 자본 국적 확인 방법",
+   "as_of": "2026-05-27",
+   "license": "unknown",
+   "doc_version": "85b2959 (2026-08-19)",
+   "volatile": true
+  },
+  {
+   "file": "finance_glossary.txt",
+   "source": "domain-rag-lab/data/samples/finance_glossary.txt",
+   "title": "투자분석 핵심 용어집",
+   "as_of": "unknown",
+   "license": "unknown",
+   "doc_version": "85b2959 (2026-08-19)",
+   "volatile": true
+  },
+  {
+   "file": "finance_high_school_product_guide.txt",
+   "source": "domain-rag-lab/data/samples/finance_high_school_product_guide.txt",
+   "title": "고등학생을 위한 금융상품 첫걸음",
+   "as_of": "unknown",
+   "license": "unknown",
+   "doc_version": "85b2959 (2026-08-08)",
+   "volatile": true
+  },
+  {
+   "file": "finance_industry_analysis.txt",
+   "source": "domain-rag-lab/data/samples/finance_industry_analysis.txt",
+   "title": "산업 분석",
+   "as_of": "unknown",
+   "license": "unknown",
+   "doc_version": "85b2959 (2026-08-19)",
+   "volatile": false
+  },
+  {
+   "file": "finance_industry_analysis_practice.txt",
+   "source": "domain-rag-lab/data/samples/finance_industry_analysis_practice.txt",
+   "title": "산업 분석 실습",
+   "as_of": "unknown",
+   "license": "unknown",
+   "doc_version": "85b2959 (2026-08-19)",
+   "volatile": true
+  },
+  {
+   "file": "finance_kospi200_foreign_futures_options_hts_guide.txt",
+   "source": "domain-rag-lab/data/samples/finance_kospi200_foreign_futures_options_hts_guide.txt",
+   "title": "HTS에서 외국인의 KOSPI 200 선물·옵션 거래 보는 법",
+   "as_of": "unknown",
+   "license": "unknown",
+   "doc_version": "85b2959 (2026-08-09)",
+   "volatile": true
+  },
+  {
+   "file": "finance_lending_sectors_guide.txt",
+   "source": "domain-rag-lab/data/samples/finance_lending_sectors_guide.txt",
+   "title": "금융권·대부업·사적 대출 이해 가이드",
+   "as_of": "unknown",
+   "license": "unknown",
+   "doc_version": "85b2959 (2026-08-08)",
+   "volatile": true
+  },
+  {
+   "file": "finance_macro_analysis_practice.txt",
+   "source": "domain-rag-lab/data/samples/finance_macro_analysis_practice.txt",
+   "title": "거시경제 상황 분석 실습",
+   "as_of": "unknown",
+   "license": "unknown",
+   "doc_version": "85b2959 (2026-08-19)",
+   "volatile": false
+  },
+  {
+   "file": "finance_pair_trading_cases.txt",
+   "source": "domain-rag-lab/data/samples/finance_pair_trading_cases.txt",
+   "title": "국내 주식 페어 트레이딩: 최근 3년 일봉으로 보는 교육용 사례",
+   "as_of": "2026-08-07",
+   "license": "unknown",
+   "doc_version": "85b2959 (2026-08-19)",
+   "volatile": true
+  },
+  {
+   "file": "finance_portfolio_theory.txt",
+   "source": "domain-rag-lab/data/samples/finance_portfolio_theory.txt",
+   "title": "포트폴리오 이론 및 성과 분석",
+   "as_of": "unknown",
+   "license": "unknown",
+   "doc_version": "85b2959 (2026-08-19)",
+   "volatile": false
+  },
+  {
+   "file": "finance_quantopian_intro.txt",
+   "source": "domain-rag-lab/data/samples/finance_quantopian_intro.txt",
+   "title": "퀀토피안(Quantopian): 알고리즘 투자 학습의 역사적 사례",
+   "as_of": "unknown",
+   "license": "unknown",
+   "doc_version": "85b2959 (2026-08-13)",
+   "volatile": false
+  },
+  {
+   "file": "finance_stock_dividend_basics.txt",
+   "source": "domain-rag-lab/data/samples/finance_stock_dividend_basics.txt",
+   "title": "주식·배당·금융상품 기초 상식",
+   "as_of": "unknown",
+   "license": "unknown",
+   "doc_version": "85b2959 (2026-08-19)",
+   "volatile": true
+  },
+  {
+   "file": "finance_technical_analysis_1.txt",
+   "source": "domain-rag-lab/data/samples/finance_technical_analysis_1.txt",
+   "title": "기술적 분석 I (추세 & 지표)",
+   "as_of": "unknown",
+   "license": "unknown",
+   "doc_version": "85b2959 (2026-08-19)",
+   "volatile": false
+  },
+  {
+   "file": "finance_technical_analysis_2.txt",
+   "source": "domain-rag-lab/data/samples/finance_technical_analysis_2.txt",
+   "title": "기술적 분석 II (패턴 & 엘리어트 파동)",
+   "as_of": "unknown",
+   "license": "unknown",
+   "doc_version": "85b2959 (2026-08-19)",
+   "volatile": false
+  },
+  {
+   "file": "finance_valuation_multiples.txt",
+   "source": "domain-rag-lab/data/samples/finance_valuation_multiples.txt",
+   "title": "상대가치 평가 (밸류에이션 멀티플)",
+   "as_of": "unknown",
+   "license": "unknown",
+   "doc_version": "85b2959 (2026-08-19)",
+   "volatile": false
+  }
+ ]
+}

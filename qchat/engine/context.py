@@ -28,13 +28,19 @@ class ServerContext:
 
 @dataclass(frozen=True)
 class Chunk:
-    """RAG 청크 자리(B1에서 채운다)."""
+    """RAG 청크. n_tokens 는 임베딩 토크나이저로 센 값(수집 때 상한을 지킨 청크는 다시 자르지 않는다)."""
 
     id: str
     title: str
     text: str
     section: str = ""
     as_of: str = ""
+    volatile: bool = False  # 세율·한도처럼 바뀌는 정보
+    n_tokens: int | None = None
+
+    @property
+    def known_date(self) -> str:
+        return "" if self.as_of in ("", "unknown") else self.as_of
 
 
 class QuestionError(ValueError):
@@ -79,17 +85,25 @@ def group_turns(history: list[dict]) -> list[list[dict]]:
     return turns
 
 
-def render_question(question: str, chunks: list[Chunk], budget: Budget) -> str:
-    if not chunks:
+NO_DOCS = "없음 — 자료에서 찾지 못했다. '참고 문서가 없음일 때' 규칙을 따라라."
+
+
+def render_chunk(n: int, c: Chunk, budget: Budget) -> str:
+    head = f"[{n}] {c.title}" + (f" > {c.section}" if c.section else "")
+    head += f" (기준일 {c.known_date or '미상'})"
+    keep = c.n_tokens is not None and c.n_tokens <= budget.chunk_tokens
+    return f"{head}\n{c.text if keep else truncate_tokens(c.text, budget.chunk_tokens)}"
+
+
+def render_question(question: str, chunks: list[Chunk] | None, budget: Budget) -> str:
+    """chunks 가 None 이면 문서를 쓰지 않는 경로, 빈 목록이면 검색했지만 찾지 못한 것이다."""
+    if chunks is None:
         return question
-    lines = []
-    for i, c in enumerate(chunks[: budget.max_chunks], 1):
-        head = f"[{i}] {c.title}" + (f" > {c.section}" if c.section else "") + (f" ({c.as_of})" if c.as_of else "")
-        lines.append(f"{head}\n{truncate_tokens(c.text, budget.chunk_tokens)}")
-    return f"[질문]\n{question}\n\n[참고 문서]\n" + "\n\n".join(lines)
+    docs = "\n\n".join(render_chunk(i, c, budget) for i, c in enumerate(chunks[: budget.max_chunks], 1))
+    return f"[질문]\n{question}\n\n[참고 문서]\n{docs or NO_DOCS}"
 
 
-def assemble(system: str, messages: list[dict], chunks: list[Chunk], budget: Budget) -> tuple[str, list[dict]]:
+def assemble(system: str, messages: list[dict], chunks: list[Chunk] | None, budget: Budget) -> tuple[str, list[dict]]:
     """(질문 원문, LLM 에 보낼 메시지). 넘치면 오래된 히스토리 턴부터 버린다."""
     question, history = last_user_question(messages)
     if estimate_tokens(question) > budget.question_tokens:

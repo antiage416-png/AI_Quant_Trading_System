@@ -28,9 +28,18 @@ def _demo_llm() -> FakeLLMClient:
 
 def cmd_ask(args: argparse.Namespace) -> int:
     cfg = load_config()
-    llm = _demo_llm() if args.provider == "fake" else get_llm_client(cfg)
     store = ChatStore(cfg.chat_db_path)
-    service = ChatService(Agent(llm, build_registry(), cfg), store)
+    searcher = None
+    if args.provider == "fake":
+        service = ChatService(Agent(_demo_llm(), build_registry(), cfg), store)
+    elif args.bot == "finance":
+        from .app import finance_service
+        from .rag.search import open_searcher
+
+        searcher = open_searcher()
+        service = finance_service(get_llm_client(cfg), cfg, store, searcher)
+    else:
+        service = ChatService(Agent(get_llm_client(cfg), build_registry(), cfg), store)
     reply = None
     try:
         # 신원(user_id)은 설정에서만 온다 — 명령 인자로 받지 않는다
@@ -46,6 +55,8 @@ def cmd_ask(args: argparse.Namespace) -> int:
         return 2
     finally:
         store.close()
+        if searcher:
+            searcher.store.close()
     if reply.status == "error":
         print(f"오류: {reply.answer}", file=sys.stderr)
         return 1
@@ -53,7 +64,8 @@ def cmd_ask(args: argparse.Namespace) -> int:
     if reply.citations:
         print("\n출처:")
         for c in reply.citations:
-            print(f"- {c.get('tool') or c.get('title')} ({c.get('asof') or '기준일 없음'})")
+            name = c.get("tool") or f"[{c['n']}] {c['title']} > {c['section']}"
+            print(f"- {name} ({c.get('asof') or '기준일 미상'})")
     if args.trace:
         print(json.dumps(reply.recorder.steps, ensure_ascii=False, indent=1))
     u = reply.recorder.usage
@@ -105,7 +117,19 @@ def cmd_search(args: argparse.Namespace) -> int:
 def cmd_eval(args: argparse.Namespace) -> int:
     if args.target == "retrieval":
         from .eval.retrieval import main as run
+    else:
+        from .eval.answer import main as run
     return run(args)
+
+
+def cmd_ui(args: argparse.Namespace) -> int:
+    import subprocess
+    from pathlib import Path
+
+    app = Path(__file__).with_name("ui") / "app.py"
+    # 내 컴퓨터에서만 열리고, 사용 통계를 보내지 않는다
+    opts = ["--server.address=localhost", "--browser.gatherUsageStats=false"]
+    return subprocess.call([sys.executable, "-m", "streamlit", "run", str(app), *opts])
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -135,7 +159,11 @@ def main(argv: list[str] | None = None) -> int:
     e = ev.add_parser("retrieval", help="검색 평가")
     e.add_argument("--embedder", choices=["bge-m3", "e5"])
     e.add_argument("--misses", action="store_true", help="못 찾은 질문을 보여 준다")
+    e = ev.add_parser("answer", help="답변 평가(실제 LLM 호출, 비용 발생)")
+    e.add_argument("--limit", type=int, help="앞에서부터 이만큼만")
     p.set_defaults(func=cmd_eval)
+    p = sub.add_parser("ui", help="Streamlit 화면을 연다")
+    p.set_defaults(func=cmd_ui)
     args = parser.parse_args(argv)
     return args.func(args)
 

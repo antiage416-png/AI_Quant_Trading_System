@@ -80,7 +80,7 @@ class RagStore:
     def qdrant(self) -> QdrantClient:
         if self._qdrant is None:
             try:
-                self._qdrant = QdrantClient(path=str(self.data_dir / "qdrant"))
+                self._qdrant = QdrantClient(path=str(self.data_dir / "qdrant"), force_disable_check_same_thread=True)
             except RuntimeError as e:
                 raise RuntimeError(
                     "data/qdrant 를 다른 프로세스가 쓰고 있습니다. 실행 중인 qchat(화면 등)을 닫고 다시 시도하세요."

@@ -19,6 +19,7 @@ class Hit:
     score_vec: float
     score_bm25: float | None
     rrf: float
+    n_tokens: int = 0
 
 
 class Searcher:
@@ -73,6 +74,7 @@ class Searcher:
                     score_vec=score_vec[cid],
                     score_bm25=score_kw.get(cid),
                     rrf=rrf[cid],
+                    n_tokens=r["n_tokens"],
                 )
             )
             if len(out) == k:

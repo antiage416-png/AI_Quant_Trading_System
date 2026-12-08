@@ -168,7 +168,7 @@ def test_final_prompt_has_question_tool_results_and_chunks(rounds):
     script = [tool_turn(("add_numbers", {"numbers": [40, i]})) for i in range(rounds)] + [text_turn("답.")]
     _, llm, _ = ask(script, "합을 알려줘", chunks=[Chunk("c1", "용어집", "PER 설명 본문", "지표", "2026-01-01")])
     sent = json.dumps(llm.calls[-1]["messages"], ensure_ascii=False)
-    assert "합을 알려줘" in sent and "[1] 용어집 > 지표 (2026-01-01)" in sent and "PER 설명 본문" in sent
+    assert "합을 알려줘" in sent and "[1] 용어집 > 지표 (기준일 2026-01-01)" in sent and "PER 설명 본문" in sent
     for i in range(rounds):
         assert f"합계는 {40 + i} 입니다." in sent
 
@@ -186,12 +186,12 @@ def turns(n, size=1):
 
 
 def test_history_keeps_latest_eight_turns():
-    _, m = assemble("", [*turns(10), {"role": "user", "content": "새 질문"}], [], Budget())
+    _, m = assemble("", [*turns(10), {"role": "user", "content": "새 질문"}], None, Budget())
     assert len(m) == 17 and m[0]["content"].startswith("Q02")
 
 
 def test_history_budget_drops_oldest_first():
-    _, m = assemble("", [*turns(5, 400), {"role": "user", "content": "새 질문"}], [], Budget())
+    _, m = assemble("", [*turns(5, 400), {"role": "user", "content": "새 질문"}], None, Budget())
     assert [x["content"][:3] for x in m] == ["Q03", "A03", "Q04", "A04", "새 질"]
     assert sum(estimate_tokens(x["content"]) for x in m[:-1]) <= 2000
 

@@ -11,7 +11,7 @@ from __future__ import annotations
 import operator
 import os
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Annotated, Any, TypedDict
 
@@ -27,7 +27,8 @@ from ..config import ChatConfig  # noqa: E402
 from ..llm.base import LLMClient, LLMError, ToolTurn, Usage  # noqa: E402
 from ..masking import mask, mask_obj  # noqa: E402
 from . import prompts  # noqa: E402
-from .checks import SAFE_ANSWER, CheckResult, Evidence, OutputChecker, SentenceGate, SolicitationChecker  # noqa: E402
+from .checks import CheckResult, Evidence, OutputChecker, SentenceGate, SolicitationChecker  # noqa: E402
+from .citations import doc_citations  # noqa: E402
 from .context import Chunk, ServerContext, assemble, estimate_tokens  # noqa: E402
 from .tools import ToolRegistry, execute, fit_result  # noqa: E402
 
@@ -58,7 +59,8 @@ class RunContext:
     server: ServerContext
     recorder: Recorder
     messages: list[dict]
-    chunks: list[Chunk]
+    chunks: list[Chunk] | None
+    system: str
 
 
 @dataclass
@@ -88,10 +90,15 @@ class Agent:
         registry: ToolRegistry,
         cfg: ChatConfig | None = None,
         checker: OutputChecker | None = None,
+        *,
+        system: str | None = None,
+        finisher: Callable[[str, Evidence], str] | None = None,
     ):
+        """system: 기본(봇별 프롬프트) 대신 쓸 시스템 프롬프트. finisher(답변, 근거): 답변 끝에 코드로 덧붙일 글."""
         self.llm, self.registry = llm, registry
         self.cfg = cfg or ChatConfig()
         self.checker: OutputChecker = checker or SolicitationChecker()
+        self._system, self._finisher = system, finisher
         g = StateGraph(State, context_schema=RunContext)
         g.add_node("prepare", self._prepare)
         g.add_node("agent", self._agent)
@@ -103,6 +110,9 @@ class Agent:
         g.add_edge("tools", "agent")
         g.add_edge("finalize", END)
         self._graph = g.compile()
+
+    def system_prompt(self, bot: str) -> str:
+        return self._system or prompts.system(bot)
 
     # ── 공개 함수 ───────────────────────────────────────────────────────
     def run(self, ctx: ServerContext, messages: list[dict], chunks: list[Chunk] | None = None, recorder=None):
@@ -124,7 +134,8 @@ class Agent:
         · {"type":"final","result": AgentResult}. 화면의 최종 답은 final 의 answer 다.
         """
         rec = recorder or Recorder(self.cfg.preview_chars)
-        run = RunContext(ctx, rec, messages, list(chunks or [])[: self.cfg.budget.max_chunks])
+        kept = None if chunks is None else list(chunks)[: self.cfg.budget.max_chunks]
+        run = RunContext(ctx, rec, messages, kept, self.system_prompt(ctx.bot))
         state: dict = {}
         for mode, data in self._graph.stream(
             {"messages": []},
@@ -142,18 +153,15 @@ class Agent:
     # ── 노드 ────────────────────────────────────────────────────────────
     def _prepare(self, state: State, runtime: Runtime[RunContext]) -> dict:
         run, t = runtime.context, time.monotonic()
-        question, messages = assemble(prompts.SYSTEM[run.server.bot], run.messages, run.chunks, self.cfg.budget)
+        question, messages = assemble(run.system, run.messages, run.chunks, self.cfg.budget)
         ev = run.recorder.evidence
-        ev.question, ev.chunks = question, run.chunks
-        run.recorder.citations += [
-            {"type": "doc", "id": c.id, "title": c.title, "section": c.section, "asof": c.as_of} for c in run.chunks
-        ]
+        ev.question, ev.chunks = question, list(run.chunks or [])
         run.recorder.step(
             "prepare",
             t,
             question=run.recorder.preview(question),
             history_messages=len(messages) - 1,
-            chunks=len(run.chunks),
+            chunks=len(run.chunks or []),
         )
         return {
             "messages": messages,
@@ -171,7 +179,7 @@ class Agent:
         try:
             turn = self.llm.chat_with_tools(
                 None,
-                prompts.SYSTEM[run.server.bot],
+                run.system,
                 messages,
                 self.registry.definitions(run.server.bot),
                 dict(self.cfg.options),
@@ -271,16 +279,23 @@ class Agent:
             ]
             try:
                 turn = self._call(run, state["messages"] + retry, allow_tools=False, kind="regenerate")
-                passed = bool(turn.text) and check(turn.text).ok
+                second = check(turn.text) if turn.text else first
+                passed, safe = second.ok, second.safe_answer
             except LLMError:
-                passed = False  # 위반 답변을 내보내지 않는 것이 우선 (오류는 trace 에 남는다)
+                passed, safe = False, first.safe_answer  # 위반 답변을 내보내지 않는 것이 우선 (오류는 trace 에 남는다)
             if not passed:
                 write({"type": "reset"})
-                write({"type": "delta", "text": SAFE_ANSWER})
-                return {"answer": SAFE_ANSWER, "check": "blocked"}
+                write({"type": "delta", "text": safe})
+                rec.citations = [c for c in rec.citations if c["type"] != "doc"]
+                return {"answer": safe, "check": "blocked"}
             status = "regenerated"
         answer = turn.text
         if turn.stop_reason == "max_tokens":
             answer += TRUNCATED_NOTE
             write({"type": "delta", "text": TRUNCATED_NOTE})
+        rec.citations += doc_citations(answer, rec.evidence.chunks)
+        extra = self._finisher(answer, rec.evidence) if self._finisher else ""
+        if extra:
+            answer += extra
+            write({"type": "delta", "text": extra})
         return {"answer": answer, "check": status}

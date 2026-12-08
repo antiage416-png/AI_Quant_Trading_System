@@ -1,6 +1,12 @@
-"""봇별 시스템 프롬프트(B0 최소판 — 인용·숫자 규칙은 B2·B3 에서 더한다). 캐시가 깨지지 않게 시각 등 변하는 값을 넣지 않는다."""
+"""봇별 시스템 프롬프트. qchat/prompts/<봇>.md 가 있으면 그 파일을 쓴다. 캐시가 깨지지 않게 시각 등 변하는 값을 넣지 않는다."""
 
 from __future__ import annotations
+
+import functools
+import hashlib
+from pathlib import Path
+
+PROMPT_DIR = Path(__file__).resolve().parent.parent / "prompts"
 
 _COMMON = (
     "한국어로 답한다. 개별 종목의 매수·매도나 목표가를 권하지 않는다. "
@@ -12,8 +18,18 @@ _COMMON = (
 SYSTEM = {
     "advisor": "너는 사용자의 퀀트 트레이딩 시스템을 설명하는 투자 비서다. 조회만 하고 주문이나 설정 변경은 하지 않는다. "
     + _COMMON,
-    "finance": "너는 일반 금융 지식을 설명하는 금융 상담 챗봇이다. " + _COMMON,
 }
+
+
+@functools.lru_cache(maxsize=8)
+def system(name: str) -> str:
+    path = PROMPT_DIR / f"{name}.md"
+    return path.read_text(encoding="utf-8").strip() if path.exists() else SYSTEM[name]
+
+
+def version(text: str) -> str:
+    """프롬프트 버전 = 글의 해시 앞 12자. messages 에 기록한다."""
+    return hashlib.sha256(text.encode()).hexdigest()[:12]
 
 
 def force_final(question: str) -> str:

@@ -20,6 +20,7 @@ dependencies = [
     "qdrant-client>=1.16",
     "kiwipiepy>=0.20",
     "rank-bm25>=0.2.2",
+    "streamlit>=1.40",
 ]
 
 [project.optional-dependencies]
@@ -31,6 +32,9 @@ qchat = "qchat.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["qts*", "qchat*"]
+
+[tool.setuptools.package-data]
+qchat = ["prompts/*.md", "eval/*.jsonl"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -38,6 +38,7 @@ MIGRATIONS = [
         steps TEXT NOT NULL, created_at TEXT NOT NULL
     );
     """,
+    "ALTER TABLE messages ADD COLUMN prompt_version TEXT;",
 ]
 
 
@@ -114,14 +115,15 @@ class ChatStore:
         citations: list[dict],
         tool_calls: list[dict],
         steps: list[dict],
+        prompt_version: str | None = None,
     ) -> int:
         self.get_conversation(user_id, cid)
         now = _now()
         with self.conn:
             cur = self.conn.execute(
                 "INSERT INTO messages (conversation_id, turn_id, role, content, status, citations, tool_calls, model,"
-                " input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, created_at)"
-                " VALUES (?, ?, 'assistant', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, created_at,"
+                " prompt_version) VALUES (?, ?, 'assistant', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     cid,
                     turn_id,
@@ -136,6 +138,7 @@ class ChatStore:
                     usage.cache_write_tokens,
                     cost_usd,
                     now,
+                    prompt_version,
                 ),
             )
             self.conn.execute(

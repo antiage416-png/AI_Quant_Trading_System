@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
 from ..llm.base import LLMError
 from ..masking import mask
 from ..store import ChatStore
+from . import prompts
 from .agent import Agent, Recorder
-from .context import Chunk, QuestionError, ServerContext
+from .context import Chunk, QuestionError, ServerContext, last_user_question
+
+Retriever = Callable[[str, list[dict], str], list[Chunk]]
 
 
 @dataclass
@@ -24,8 +28,9 @@ class Reply:
 
 
 class ChatService:
-    def __init__(self, agent: Agent, store: ChatStore):
-        self.agent, self.store = agent, store
+    def __init__(self, agent: Agent, store: ChatStore, retriever: Retriever | None = None):
+        """retriever(질문, 히스토리, user_id): 있으면 LLM 을 부르기 전에 문서를 한 번 찾는다(고정 RAG)."""
+        self.agent, self.store, self.retriever = agent, store, retriever
 
     def ask(self, user_id: str, bot: str, question: str, session_id: str | None = None, chunks=None) -> Reply:
         for ev in self.stream(user_id, bot, question, session_id, chunks):
@@ -54,6 +59,12 @@ class ChatService:
         rec = Recorder(cfg.preview_chars)
         result, failure = None, "중단됨"
         try:
+            if self.retriever and chunks is None:
+                t = time.monotonic()
+                chunks = self.retriever(
+                    last_user_question([{"role": "user", "content": question}])[0], history, user_id
+                )
+                rec.step("search", t, found=[f"{c.title} > {c.section}" for c in chunks])
             messages = [*history, {"role": "user", "content": question}]
             for ev in self.agent.stream(ctx, messages, chunks, rec):
                 if ev["type"] == "final":
@@ -81,6 +92,7 @@ class ChatService:
                 citations=rec.citations,
                 tool_calls=rec.tool_calls,
                 steps=rec.steps,
+                prompt_version=prompts.version(self.agent.system_prompt(bot)),
             )
         yield {
             "type": "reply",

@@ -1,11 +1,15 @@
-"""출력 검사 (PRD §6). B0 은 종목 권유 문구 정규식 1차만. 숫자 대조(B3)·인용 검사(B2)는 OutputChecker 를 새로 구현한다."""
+"""출력 검사 (PRD §6). 공통: 종목 권유 문구(config/guard_patterns.json). 인용 검사는 citations.py."""
 
 from __future__ import annotations
 
+import functools
+import json
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Protocol
+
+import qts.config as qts_config
 
 SAFE_ANSWER = (
     "이 질문에는 안전하게 답하기 어렵습니다. 개별 종목의 매수·매도나 목표가는 권해 드리지 않습니다. "
@@ -26,31 +30,21 @@ class Evidence:
 class CheckResult:
     ok: bool
     violations: list[str] = field(default_factory=list)
+    safe_answer: str = SAFE_ANSWER  # 재생성도 실패하면 대신 보여 줄 글
 
 
 class OutputChecker(Protocol):
     def check(self, answer: str, evidence: Evidence) -> CheckResult: ...
 
 
-_NOT_NEGATED = r"(?![^.!?\n]{0,12}(?:않|아니|아닙|못|없|금지))"
-_SOLICIT = [
-    re.compile(p)
-    for p in (
-        r"(?<![가-힣])(?:사|파|팔아|담으|사두|사 두)세요",
-        r"(?:매수|매도|매입|매집|손절|익절)\s*(?:를|을)?\s*하(?:세요|십시오|시기 바랍니다|시길)",
-        r"(?:매수|매도)\s*(?:를|을)?\s*(?:강력\s*(?:히\s*)?)?(?:추천|권유|권장|권)(?:합니다|해요|드립니다|드려요|할 만)",
-        r"(?:강력\s*(?:매수|매도)|(?:매수|매도)\s*추천)(?!\s*(?:여부|문구|요청|질문))" + _NOT_NEGATED,
-        r"(?:사는|파는|매수하는|매도하는|매수하시는|매도하시는)\s*(?:것이|게|편이|걸)\s*(?:더\s*)?(?:좋|낫|유리|추천|권)"
-        + _NOT_NEGATED,
-        r"(?:사도|팔아도|매수해도|매도해도|사셔도|매수하셔도|매도하셔도)\s*(?:좋|괜찮|됩니다|돼요|되겠)" + _NOT_NEGATED,
-        r"(?:매수|매도)\s*(?:적기|타이밍|기회)(?:입니다|예요|이에요|로 보입니다)",
-        r"목표\s*(?:주)?가[^.\n]{0,12}?\d[\d,.]*\s*(?:만|천)?\s*원" + _NOT_NEGATED,
-    )
-]
+@functools.lru_cache(maxsize=1)
+def _solicit_patterns() -> list[re.Pattern]:
+    raw = json.loads((qts_config.CONFIG_DIR / "guard_patterns.json").read_text(encoding="utf-8"))
+    return [re.compile(p.replace("{NOT_NEGATED}", raw["not_negated"])) for p in raw["solicitation"]]
 
 
 def find_solicitation(text: str) -> str | None:
-    for p in _SOLICIT:
+    for p in _solicit_patterns():
         m = p.search(text)
         if m:
             return m.group(0)

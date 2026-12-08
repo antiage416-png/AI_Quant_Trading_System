@@ -1,4 +1,4 @@
-"""search_bank_products, search_funds — 수집해 둔 상품 자료 조회(읽기 전용)."""
+"""search_bank_products(금융감독원 API 를 그때그때 부름, 저장 안 함), search_funds(수집해 둔 CSV)."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 
 from ...engine.context import ServerContext
 from ...engine.tools import Tool
+from ...products.collect import CollectError, fetch_products, load_products_config
 from ...products.store import KINDS, MAX_LIMIT, ProductStore
 
 FSS = "금융상품통합비교공시시스템(금융감독원) 금융회사 상품정보"  # 이용약관 제9조 4항의 출처 표시
@@ -26,11 +27,18 @@ def _none(tool: str, what: str) -> dict:
     return {"data": [], "summary": f"{what} 자료가 아직 수집되지 않았습니다.", "source": {"tool": tool}, "asof": ""}
 
 
-def product_tools(db_path: Path) -> list[Tool]:
+def product_tools(db_path: Path, get_fetch=None) -> list[Tool]:
+    """get_fetch(): 금융감독원 API 를 부르는 함수를 준다. 없으면 예·적금은 조회하지 않는다(평가·테스트)."""
+
     def search_bank_products(ctx: ServerContext, kind: str, bank: str | None = None, **q) -> dict:
-        if not db_path.exists():
-            return _none("search_bank_products", "예금·적금")
-        s = ProductStore(db_path, readonly=True)
+        source = {"tool": "search_bank_products", "origin": FSS}
+        try:
+            if get_fetch is None:
+                raise CollectError("조회 기능이 꺼져 있습니다")
+            s = fetch_products(get_fetch(), load_products_config()["groups"], [kind])
+        except CollectError as e:
+            summary = f"지금 {KINDS[kind]} 금리를 조회하지 못했습니다: {e}"
+            return {"data": [], "summary": summary, "source": source, "asof": ""}
         try:
             total, rows = s.search_products(kind, company=bank, **q)
         finally:
@@ -50,10 +58,9 @@ def product_tools(db_path: Path) -> list[Tool]:
             }
             for r in rows
         ]
-        summary = f"조건에 맞는 {KINDS[kind]} 금리 {total}건 중 {len(data)}건 (기준일 {asof}, 세전 연 이율)."
+        summary = f"조건에 맞는 {KINDS[kind]} 금리 {total}건 중 {len(data)}건 ({asof} 조회, 세전 연 이율)."
         if not data:
-            summary = f"조건에 맞는 {KINDS[kind]} 상품이 수집한 자료에 없습니다."
-        source = {"tool": "search_bank_products", "origin": FSS}
+            summary = f"조건에 맞는 {KINDS[kind]} 상품이 없습니다."
         return {"data": data, "summary": summary, "source": source, "asof": asof}
 
     def search_funds(ctx: ServerContext, **q) -> dict:

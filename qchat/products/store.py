@@ -1,6 +1,6 @@
 # 출처: lumina-invest app/lib/financial_tools.py @ 3459717 (화이트리스트 조건 + limit 상한 패턴)
 # 변경: SQLite·값 바인딩, 만기별 금리, 수집 시각, 본문은 JSON 행(LLM 이 읽을 글로 합치지 않음).
-"""data/products.db — 상품 저장과 조회."""
+"""상품 조회. 펀드는 data/products.db, 예·적금은 메모리 DB(":memory:")에만 담는다."""
 
 from __future__ import annotations
 
@@ -29,9 +29,12 @@ CREATE TABLE IF NOT EXISTS funds (
 
 
 class ProductStore:
-    def __init__(self, path: Path, *, readonly: bool = False):
+    def __init__(self, path: Path | str, *, readonly: bool = False):
         path = Path(path)
-        if readonly:
+        if str(path) == ":memory:":
+            self.conn = sqlite3.connect(":memory:")
+            self.conn.executescript(SCHEMA)
+        elif readonly:
             self.conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, check_same_thread=False)
         else:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -44,7 +47,9 @@ class ProductStore:
         self.conn.close()
 
     def replace_products(self, kind: str, group: str, products: list[dict], rates: list[dict], at: str) -> int:
-        """한 종류·권역을 통째로 바꾼다(없어진 상품은 사라진다). 도중에 실패하면 옛 자료가 그대로 남는다."""
+        """한 종류·권역을 통째로 바꾼다. 파일 DB 에는 쓰지 않는다(약관이 저장을 금지)."""
+        if self.conn.execute("PRAGMA database_list").fetchone()["file"]:
+            raise ValueError("예·적금 자료는 파일에 저장하지 않습니다")
         with self.conn:
             self.conn.execute("DELETE FROM products WHERE kind = ? AND group_no = ?", (kind, group))
             self.conn.executemany(

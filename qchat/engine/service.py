@@ -10,7 +10,7 @@ from ..llm.base import LLMError
 from ..masking import mask
 from ..rag.store import RagError
 from ..store import ChatStore
-from . import prompts
+from . import nostore, prompts
 from .agent import Agent, Recorder
 from .context import Chunk, QuestionError, ServerContext, last_user_question
 
@@ -85,18 +85,21 @@ class ChatService:
             model = agent.llm.model
             cost = rec.usage.cost_usd(cfg.pricing.get(model))
             status, answer = ("ok", result.answer) if result else ("error", failure)
+            kept = {"citations": rec.citations, "tool_calls": rec.tool_calls, "steps": rec.steps}
+            stored = answer
+            if nostore.used(rec):
+                kept = nostore.scrubbed(rec)
+                stored = nostore.PLACEHOLDER if result else answer
             message_id = self.store.add_assistant_message(
                 user_id,
                 session_id,
                 turn_id,
-                answer,
+                stored,
                 status=status,
                 model=model,
                 usage=rec.usage,
                 cost_usd=cost,
-                citations=rec.citations,
-                tool_calls=rec.tool_calls,
-                steps=rec.steps,
+                **kept,
                 prompt_version=prompts.version(agent.system_prompt(bot)),
             )
         yield {

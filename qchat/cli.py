@@ -136,26 +136,35 @@ def cmd_eval(args: argparse.Namespace) -> int:
 
 
 def cmd_collect(args: argparse.Namespace) -> int:
-    from .products.collect import CollectError, api_fetch, collect_products, import_funds, load_products_config
+    from .products.collect import CollectError, import_funds
     from .products.store import ProductStore
 
-    cfg = load_products_config()
-    path = load_config().data_dir / "products.db"
+    store = ProductStore(load_config().data_dir / "products.db")
     try:
-        if args.target == "funds":
-            if not args.file:
-                raise CollectError("--file 로 CSV 를 주세요")
-            store = ProductStore(path)
-            print(f"펀드 {import_funds(store, args.file)}개")
-        else:
-            fetch = api_fetch(cfg)
-            store = ProductStore(path)
-            for name, n in collect_products(store, fetch, cfg["groups"]).items():
-                print(f"{name}: 상품 {n}개")
-        store.close()
+        print(f"펀드 {import_funds(store, args.file)}개")
     except (CollectError, OSError) as e:
         print(f"오류: {mask(str(e))}", file=sys.stderr)
         return 1
+    finally:
+        store.close()
+    return 0
+
+
+def cmd_rates(args: argparse.Namespace) -> int:
+    """금융감독원 API 를 불러 보여만 준다(저장하지 않음). LLM 은 쓰지 않는다."""
+    from .products.collect import CollectError, api_fetch, fetch_products, load_products_config
+
+    cfg = load_products_config()
+    try:
+        s = fetch_products(api_fetch(cfg), cfg["groups"], [args.kind])
+    except CollectError as e:
+        print(f"오류: {mask(str(e))}", file=sys.stderr)
+        return 1
+    total, rows = s.search_products(args.kind, months=args.months, limit=10)
+    s.close()
+    print(f"{total}건 중 {len(rows)}건 (기본금리순, 출처: 금융상품통합비교공시시스템(금융감독원) 금융회사 상품정보)")
+    for r in rows:
+        print(f"{r['company']} {r['name']} {r['months']}개월 기본 {r['rate']}% 최고 {r['rate_max']}%")
     return 0
 
 
@@ -235,10 +244,14 @@ def main(argv: list[str] | None = None) -> int:
     e = ev.add_parser("advisor", help="투자 비서 평가(Mock DB, 실제 LLM 호출, 비용 발생)")
     e.add_argument("--limit", type=int, help="앞에서부터 이만큼만")
     p.set_defaults(func=cmd_eval)
-    p = sub.add_parser("collect", help="예금·적금(금융감독원 API)이나 펀드(CSV) 자료를 모은다")
-    p.add_argument("target", choices=["bank", "funds"])
-    p.add_argument("--file", help="funds 의 CSV 파일")
+    p = sub.add_parser("collect", help="펀드 자료(CSV)를 모은다")
+    p.add_argument("target", choices=["funds"])
+    p.add_argument("--file", required=True, help="CSV 파일")
     p.set_defaults(func=cmd_collect)
+    p = sub.add_parser("rates", help="예금·적금 금리를 금융감독원 API 로 바로 조회한다(저장하지 않음)")
+    p.add_argument("kind", choices=["deposit", "saving"])
+    p.add_argument("--months", type=int, default=12)
+    p.set_defaults(func=cmd_rates)
     p = sub.add_parser("docs", help="내 문서 올리기·목록·삭제")
     d = p.add_subparsers(dest="action", required=True)
     d.add_parser("add", help="문서를 올린다(md·txt·pdf)").add_argument("file")

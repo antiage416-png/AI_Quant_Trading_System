@@ -8,6 +8,7 @@ import streamlit as st
 
 from qchat.app import BOT_LABELS, ENABLED_BOTS, build_service
 from qchat.config import load_config
+from qchat.engine import nostore
 from qchat.llm import get_llm_client
 from qchat.store import ChatStore, ConversationNotFound
 
@@ -36,6 +37,7 @@ user = cfg.user_id  # 신원은 설정에서만 온다
 store = ChatStore(cfg.chat_db_path)
 ss = st.session_state
 ss.setdefault("session_id", None)
+ss.setdefault("live", {})  # 저장하지 않는 답변(실시간 금리): 메시지 id → 글. 이 화면에서만 산다
 ss.setdefault("focus", None)  # 출처를 보여 줄 메시지 id
 
 
@@ -121,7 +123,7 @@ with chat:
             if m["status"] == "error":
                 st.error(m["content"])
             else:
-                st.markdown(m["content"].replace("$", "\\$"))
+                st.markdown(ss.live.get(m["id"], m["content"]).replace("$", "\\$"))
             if m["role"] == "assistant":
                 show_meta(m)
     if question:
@@ -142,6 +144,8 @@ with chat:
                     status.caption(f"조회 중: {ev['name']}")
                 elif ev["type"] == "reply":
                     ss.session_id, ss.focus = ev["reply"].session_id, ev["reply"].message_id
+                    if nostore.used(ev["reply"].recorder) and ev["reply"].status == "ok":
+                        ss.live[ev["reply"].message_id] = ev["reply"].answer
                 box.markdown(text.replace("$", "\\$"))
         store.close()
         st.rerun()

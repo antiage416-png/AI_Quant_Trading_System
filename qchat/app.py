@@ -13,10 +13,11 @@ from .engine.citations import FinanceChecker, volatile_note
 from .engine.context import Chunk
 from .engine.doc_agent import DocAgent, FinanceAgentChecker, product_note
 from .engine.numbers import AdvisorChecker
-from .engine.route import choose_path
+from .engine.route import choose_path, is_product_question
 from .engine.service import ChatService
 from .engine.tools import ToolRegistry
 from .llm.base import LLMClient
+from .products.collect import api_fetch, api_key, load_products_config
 from .rag.retriever import Retriever
 from .store import ChatStore
 from .tools.advisor import build_registry as advisor_registry
@@ -32,8 +33,11 @@ def finance_agent(llm: LLMClient, cfg: ChatConfig) -> Agent:
     return Agent(llm, ToolRegistry(), cfg, FinanceChecker(), finisher=volatile_note)
 
 
-def finance_doc_agent(llm: LLMClient, cfg: ChatConfig, searcher) -> DocAgent:
-    """에이전트 경로: 모델이 도구로 문서를 찾고 계산한다."""
+def finance_doc_agent(llm: LLMClient, cfg: ChatConfig, searcher, get_fetch=None) -> DocAgent:
+    """에이전트 경로: 모델이 도구로 문서를 찾고 계산한다.
+
+    get_fetch 를 줘야 금융감독원 API 를 부른다 — 응답을 파일에 남기는 평가(CachedLLM)에서는 주지 않는다.
+    """
 
     def get_chunks(ids: list[str], user_id: str) -> dict:
         rows = searcher.store.get_chunks(ids, user_id)
@@ -44,7 +48,7 @@ def finance_doc_agent(llm: LLMClient, cfg: ChatConfig, searcher) -> DocAgent:
 
     return DocAgent(
         llm,
-        finance_registry(lambda: searcher, cfg.data_dir / "products.db"),
+        finance_registry(lambda: searcher, cfg.data_dir / "products.db", get_fetch),
         cfg,
         FinanceAgentChecker(),
         system=f"{prompts.system('finance')}\n\n{prompts.system('finance_agent')}",
@@ -54,14 +58,16 @@ def finance_doc_agent(llm: LLMClient, cfg: ChatConfig, searcher) -> DocAgent:
 
 
 def finance_service(llm: LLMClient, cfg: ChatConfig, store: ChatStore, searcher) -> ChatService:
-    """config/chat.json 의 finance.mode: fixed | agent | auto."""
+    """config/chat.json 의 finance.mode: fixed | agent | auto. fixed 여도 상품 금리·수익률 질문은 도구가 있는 agent 로 보낸다."""
     fixed = ("fixed", finance_agent(llm, cfg), Retriever(searcher))
-    if cfg.finance_mode == "fixed":
-        return ChatService(fixed[1], store, fixed[2])
-    agent = ("agent", finance_doc_agent(llm, cfg, searcher), None)
+    agent = ("agent", finance_doc_agent(llm, cfg, searcher, lambda: api_fetch(load_products_config())), None)
     if cfg.finance_mode == "agent":
         return ChatService(agent[1], store)
-    return ChatService(fixed[1], store, router=lambda q: agent if choose_path(q) == "agent" else fixed)
+    if cfg.finance_mode == "auto":
+        return ChatService(fixed[1], store, router=lambda q: agent if choose_path(q) == "agent" else fixed)
+    if api_key() or (cfg.data_dir / "products.db").exists():
+        return ChatService(fixed[1], store, router=lambda q: agent if is_product_question(q) else fixed)
+    return ChatService(fixed[1], store, fixed[2])
 
 
 def trading_data(cfg: ChatConfig) -> TradingData:

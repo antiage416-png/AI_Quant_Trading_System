@@ -1,4 +1,7 @@
-"""상품 수집: 금융감독원 금융상품통합비교공시 오픈API(예·적금), 사용자가 준 CSV(펀드)."""
+"""상품 자료: 금융감독원 금융상품통합비교공시 오픈API(예·적금), 사용자가 준 CSV(펀드).
+
+오픈API 이용약관 제9조 3항은 실시간 연동만 허용하고 복제·저장을 금지한다. 예·적금은 메모리 DB 에만 담아 쓰고 버린다.
+"""
 
 from __future__ import annotations
 
@@ -25,21 +28,20 @@ Fetch = Callable[[str, str, int], dict]  # (종류, 권역, 쪽) → API 응답
 
 
 class CollectError(RuntimeError):
-    """수집하지 못했다. 글은 사용자에게 그대로 보여 준다(키·주소를 담지 않는다)."""
+    """조회·수집하지 못했다. 글은 사용자에게 그대로 보여 준다(키·주소를 담지 않는다)."""
 
 
 def load_products_config() -> dict:
     return json.loads((qts_config.CONFIG_DIR / "products.json").read_text(encoding="utf-8"))
 
 
-def api_fetch(cfg: dict) -> Fetch:
-    if not cfg["storage_confirmed"]:
-        raise CollectError(
-            "금융감독원 오픈API 이용약관 제9조 3항은 정보의 복제·저장을 금지합니다. 저장해도 되는지 금융감독원에 확인한 뒤 "
-            "config/products.json 의 storage_confirmed 를 true 로 바꾸세요."
-        )
+def api_key() -> str:
     qts_config.Settings.from_env()  # .env 읽기
-    key = os.getenv(KEY_ENV, "").strip()
+    return os.getenv(KEY_ENV, "").strip()
+
+
+def api_fetch(cfg: dict) -> Fetch:
+    key = api_key()
     if not key:
         raise CollectError(f".env 에 {KEY_ENV} 가 없습니다. finlife.fss.or.kr 에서 인증키를 받아 넣으세요.")
 
@@ -102,14 +104,28 @@ def parse(body: dict) -> tuple[list[dict], list[dict], int]:
     return products, rates, int(r.get("max_page_no") or 1)
 
 
-def collect_products(store: ProductStore, fetch: Fetch, groups, *, now: datetime | None = None) -> dict[str, int]:
+def fetch_products(fetch: Fetch, groups, kinds=tuple(SERVICES), *, now: datetime | None = None) -> ProductStore:
+    """API 를 불러 메모리 DB 에 담는다. 부른 쪽이 close() 하면 사라진다."""
+    store = ProductStore(":memory:")
+    try:
+        _fill(store, fetch, groups, kinds, now)
+    except BaseException:
+        store.close()
+        raise
+    return store
+
+
+def _fill(store: ProductStore, fetch: Fetch, groups, kinds, now: datetime | None) -> None:
     at = (now or datetime.now(UTC)).isoformat(timespec="seconds")
-    out: dict[str, int] = {}
-    for kind in SERVICES:
+    for kind in kinds:
         for group in groups:
             products, rates, page, pages = [], [], 1, 1
             while page <= pages:
-                p, r, pages = parse(fetch(kind, group, page))
+                body = fetch(kind, group, page)
+                try:
+                    p, r, pages = parse(body)
+                except (KeyError, TypeError, ValueError, AttributeError) as e:
+                    raise CollectError(f"금융감독원 API 응답을 읽지 못했습니다({type(e).__name__})") from None
                 if pages > MAX_PAGES:
                     raise CollectError(f"쪽 수가 너무 많습니다: {pages}")
                 products += p
@@ -117,8 +133,7 @@ def collect_products(store: ProductStore, fetch: Fetch, groups, *, now: datetime
                 page += 1
             known = {(p["company_no"], p["code"]) for p in products}
             rates = [r for r in rates if (r["company_no"], r["code"]) in known]
-            out[f"{kind}:{group}"] = store.replace_products(kind, group, products, rates, at)
-    return out
+            store.replace_products(kind, group, products, rates, at)
 
 
 def import_funds(store: ProductStore, path: Path, *, now: datetime | None = None) -> int:
